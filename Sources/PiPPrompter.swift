@@ -27,7 +27,7 @@ final class PiPPrompter: NSObject, ObservableObject {
     private var retried = 0
 
     private var container: UIView?
-    private var textView: UITextView?
+    private var textView: UILabel?
     private var hostView: UIView?
     private var firstFramePushed = false
     private var timer: Timer?
@@ -81,9 +81,10 @@ final class PiPPrompter: NSObject, ObservableObject {
         retried = 0
         statusText = "正在申请悬浮窗…"
 
+        // 先把宿主视图挂到窗口，排版视图才能跟着进层级（否则截帧全黑）
+        attachHost()
         layout()
         setupTimebase()
-        attachHost()
         // 先把画面推进层里：显示层有内容，系统才会认为这个画中画可用
         drawFrame()
         drawFrame()
@@ -391,32 +392,35 @@ final class PiPPrompter: NSObject, ObservableObject {
         let inset = CGFloat(settings.margin)
 
         let box = UIView(frame: CGRect(x: 0, y: 0, width: layoutW, height: layoutH))
-        box.backgroundColor = .clear
+        box.backgroundColor = backdropColor ?? .clear
         box.clipsToBounds = true
 
         let textW = max(40, layoutW - inset * 2)
-        let tv = UITextView(frame: CGRect(x: inset, y: 0, width: textW, height: layoutH))
-        tv.isEditable = false
-        tv.isSelectable = false
-        tv.isScrollEnabled = false
-        tv.isUserInteractionEnabled = false
-        tv.backgroundColor = .clear
-        tv.textContainerInset = .zero
-        tv.textContainer.lineFragmentPadding = 0
-        tv.attributedText = PrompterText.attributed(script: script,
-                                                    settings: settings,
-                                                    fontSize: pipFontSize())
+        // 用 UILabel 而不是 UITextView：UITextView 的文字是 TextKit 的独立图层，
+        // layer.render(in:) 抓不到，抓出来就是一整块黑（悬浮窗全黑的根因）；
+        // UILabel 的文字走普通图层绘制，能正常截进视频帧里。
+        let label = UILabel(frame: CGRect(x: inset, y: 0, width: textW, height: layoutH))
+        label.numberOfLines = 0
+        label.lineBreakMode = .byWordWrapping
+        label.backgroundColor = .clear
+        label.attributedText = PrompterText.attributed(script: script,
+                                                      settings: settings,
+                                                      fontSize: pipFontSize())
 
-        let fitted = tv.sizeThatFits(CGSize(width: textW, height: .greatestFiniteMagnitude))
-        tv.frame = CGRect(x: inset, y: 0, width: textW, height: max(fitted.height, layoutH))
+        let fitted = label.sizeThatFits(CGSize(width: textW, height: .greatestFiniteMagnitude))
+        label.frame = CGRect(x: inset, y: 0, width: textW, height: max(fitted.height, layoutH))
 
-        box.addSubview(tv)
+        box.addSubview(label)
         box.layoutIfNeeded()
-        tv.layoutIfNeeded()
 
         container = box
-        textView = tv
+        textView = label
         contentHeight = max(fitted.height, layoutH)
+        // 排版视图必须真的挂进窗口层级，否则 layer 里没有内容，截帧还是黑的
+        if let host = hostView {
+            box.removeFromSuperview()
+            host.addSubview(box)
+        }
         RunLog.log("PiP 排版 \(script.text.count) 字，内容高 \(Int(contentHeight))，耗时 \(Int((CACurrentMediaTime() - t0) * 1000))ms")
     }
 
@@ -489,6 +493,11 @@ final class PiPPrompter: NSObject, ObservableObject {
         guard let buffer = makePixelBuffer() else { return }
         fill(buffer, with: box)
 
+        // 头一帧自检：数一下画面里有没有亮像素，日志里一看就知道是「渲染没内容」还是「系统没显示」
+        if !firstFramePushed {
+            RunLog.log("首帧渲染：亮像素采样 \(nonEmptyPixels(buffer))，字号 \(Int(pipFontSize()))，内容高 \(Int(contentHeight))，box=\(Int(box.bounds.width))x\(Int(box.bounds.height))，文本 \(textView?.attributedText?.length ?? -1) 字")
+        }
+
         if displayLayer.status == .failed {
             displayLayer.flush()
         }
@@ -500,6 +509,28 @@ final class PiPPrompter: NSObject, ObservableObject {
         if firstFramePushed && !displayLayer.isReadyForMoreMediaData { return }
         displayLayer.enqueue(sample)
         firstFramePushed = true
+    }
+
+    private func nonEmptyPixels(_ buffer: CVPixelBuffer) -> Int {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return -1 }
+        let w = CVPixelBufferGetWidth(buffer)
+        let h = CVPixelBufferGetHeight(buffer)
+        let bpr = CVPixelBufferGetBytesPerRow(buffer)
+        let p = base.assumingMemoryBound(to: UInt8.self)
+        var count = 0
+        var y = 0
+        while y < h {
+            var x = 0
+            while x < w {
+                let o = y * bpr + x * 4
+                if Int(p[o]) + Int(p[o + 1]) + Int(p[o + 2]) > 60 { count += 1 }
+                x += 8
+            }
+            y += 8
+        }
+        return count
     }
 
     private func fill(_ buffer: CVPixelBuffer, with box: UIView) {
