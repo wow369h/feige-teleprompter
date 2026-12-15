@@ -20,6 +20,8 @@ final class SpeechFollower: ObservableObject {
     private var wanted = false
     /// 悬浮窗占着播放通道时置 true，改成边录边放，否则会互相顶掉
     var sharesAudioSession = false
+    /// 设置里的「识别语言」
+    var language: SpeechLanguage = .chinese
 
     // 去掉空白和标点后的全文，以及每个字在原文里的位置
     private var flat: [Character] = []
@@ -71,8 +73,11 @@ final class SpeechFollower: ObservableObject {
     func start(_ text: String) {
         stop()
         load(text)
-        if let picked = Self.pickRecognizer(for: text) {
+        // 按设置里的识别语言来：普通话 zh-CN / 英语 en-US
+        if let picked = SFSpeechRecognizer(locale: Locale(identifier: language.locale)) {
             recognizer = picked
+        } else if let fallback = Self.pickRecognizer(for: text) {
+            recognizer = fallback
         }
         wanted = true
         running = true

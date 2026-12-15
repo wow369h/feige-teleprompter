@@ -2,29 +2,22 @@ import SwiftUI
 import UniformTypeIdentifiers
 import CoreFoundation
 
+/// 稿件库：导入 Word / txt，选一篇开念
 struct ScriptListView: View {
     @EnvironmentObject private var store: ScriptStore
 
     @State private var path = NavigationPath()
     @State private var prompting: Script? = nil
-    @State private var showImporter = false
+    @State private var showPicker = false
+    @State private var showInbox = false
     @State private var alertText: String? = nil
+    @State private var busyText: String? = nil
 
     var body: some View {
         NavigationStack(path: $path) {
             Group {
                 if store.scripts.isEmpty {
-                    VStack(spacing: 14) {
-                        Image(systemName: "text.viewfinder")
-                            .font(.system(size: 46, weight: .light))
-                            .foregroundColor(.secondary)
-                        Text("还没有话术稿")
-                            .font(.headline)
-                        Text("右上角＋新建，或左上角导入 txt")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    emptyView
                 } else {
                     List {
                         ForEach(store.scripts) { script in
@@ -40,15 +33,30 @@ struct ScriptListView: View {
                     .listStyle(.plain)
                 }
             }
-            .navigationTitle("提词器")
+            .background(Color.black.ignoresSafeArea())
+            .navigationTitle("飞哥提词器")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: UUID.self) { id in
                 ScriptEditorView(scriptID: id)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showImporter = true
+                    Menu {
+                        Button {
+                            showPicker = true
+                        } label: {
+                            Label("从「文件」里选 Word / txt", systemImage: "folder")
+                        }
+                        Button {
+                            showInbox = true
+                        } label: {
+                            Label("从 App 文件夹里选", systemImage: "doc.on.doc")
+                        }
+                        Button {
+                            addFromPasteboard()
+                        } label: {
+                            Label("从剪贴板粘贴文字", systemImage: "doc.on.clipboard")
+                        }
                     } label: {
                         Image(systemName: "square.and.arrow.down")
                     }
@@ -63,15 +71,31 @@ struct ScriptListView: View {
                 }
             }
             .fileImporter(
-                isPresented: $showImporter,
-                allowedContentTypes: importTypes,
+                isPresented: $showPicker,
+                allowedContentTypes: [.item],     // .item：docx 在文件 App 里任何机型都不会变灰
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
                 case .success(let urls):
-                    if let url = urls.first { importFile(url) }
+                    if let url = urls.first { load(url: url) }
                 case .failure(let error):
-                    alertText = "导入失败：\(error.localizedDescription)"
+                    alertText = "打开失败：\(error.localizedDescription)"
+                }
+            }
+            .sheet(isPresented: $showInbox) {
+                InboxPicker { url in
+                    showInbox = false
+                    load(url: url)
+                }
+            }
+            .overlay {
+                if let busy = busyText {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text(busy).font(.footnote)
+                    }
+                    .padding(20)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.8)))
                 }
             }
             .alert("提示", isPresented: Binding(
@@ -89,6 +113,22 @@ struct ScriptListView: View {
         .tint(.white)
     }
 
+    private var emptyView: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "text.viewfinder")
+                .font(.system(size: 46, weight: .light))
+                .foregroundColor(.secondary)
+            Text("还没有话术稿")
+                .font(.headline)
+            Text("左上角导入 Word 文档，字体、颜色、加粗、底色都按原样保留")
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 30)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     @ViewBuilder
     private func row(_ script: Script) -> some View {
         HStack(spacing: 10) {
@@ -100,9 +140,15 @@ struct ScriptListView: View {
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundColor(.primary)
                         .lineLimit(1)
-                    Text("\(script.charCount) 字 · \(script.lines.count) 行")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    HStack(spacing: 6) {
+                        Text("\(script.charCount) 字")
+                        if script.isRich {
+                            Text("带格式")
+                                .foregroundColor(.green.opacity(0.9))
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -134,59 +180,63 @@ struct ScriptListView: View {
         .padding(.vertical, 6)
     }
 
-    private var importTypes: [UTType] {
-        // .data 兜底：不这么放宽的话，部分机型上 docx 在文件 App 里是灰的、点不中
-        var types: [UTType] = [.data, .text, .plainText]
-        types.append(UTType(importedAs: "org.openxmlformats.wordprocessingml.document"))
-        types.append(UTType(importedAs: "com.microsoft.word.doc"))
-        if let t = UTType(filenameExtension: "docx") { types.append(t) }
-        if let t = UTType(filenameExtension: "doc") { types.append(t) }
-        return types
+    // MARK: - 导入
+
+    private func load(url: URL) {
+        busyText = "正在读「\(url.lastPathComponent)」…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = DocInbox.read(url: url)
+            let ext = url.pathExtension.lowercased()
+            DispatchQueue.main.async {
+                busyText = nil
+                guard let file = result else {
+                    alertText = "读不了这个文件。\n如果是 iCloud 上的，先在「文件」里点一下让它下载完；也可以把它拷进 App 文件夹再来。"
+                    return
+                }
+                ingest(name: file.name, data: file.data, ext: ext)
+            }
+        }
     }
 
-    private func importFile(_ url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    private func ingest(name: String, data: Data, ext: String) {
+        let isWord = ext == "docx" || ext == "doc" || DocInbox.isZip(data)
 
-        let ext = url.pathExtension.lowercased()
-        let data = try? Data(contentsOf: url)
-        let looksZip = data.map { $0.count > 4 && $0[0] == 0x50 && $0[1] == 0x4B && $0[2] == 0x03 && $0[3] == 0x04 } ?? false
-        let title = url.deletingPathExtension().lastPathComponent
-
-        // Word 文档：扩展名是 docx/doc，或文件头其实就是个 zip
-        if ext == "docx" || ext == "doc" || looksZip {
-            guard let data = data else {
-                alertText = "读不了这个文件"
-                return
-            }
-            if ext == "doc" && !looksZip {
+        if isWord {
+            if ext == "doc" && !DocInbox.isZip(data) {
                 alertText = "这是老版 .doc 格式，在 Word 里「另存为」.docx 再导入"
                 return
             }
             switch RichImporter.importDocx(data: data) {
             case .success(let imported):
-                var script = Script(title: title, text: imported.plain)
+                var script = Script(title: name, text: imported.plain)
                 script.runs = imported.runs
                 store.upsert(script)
-                alertText = "已导入「\(title)」，\(imported.plain.count) 字。字体颜色、加粗、底色都按原文档保留了。"
+                alertText = "已导入「\(name)」，\(imported.plain.count) 字。\n字体、字色、加粗、底色都按文档原样保留了。"
             case .failure(let error):
-                alertText = "导入失败：\(error.localizedDescription)"
+                alertText = "Word 解析失败：\(error.localizedDescription)"
             }
             return
         }
 
-        guard let data = data else {
-            alertText = "读不了这个文件"
+        guard let text = decode(data),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            alertText = "这个文件里没读到文字（不是 Word / txt？）"
             return
         }
-        let text = decode(data)
-        guard let content = text, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            alertText = "这个文件里没读到文字（可能不是 txt / Word）"
-            return
-        }
-        let script = Script(title: title, text: content)
+        let script = Script(title: name, text: text)
         store.upsert(script)
-        alertText = "已导入「\(title)」，可以直接开念了"
+        alertText = "已导入「\(name)」，可以直接开念了"
+    }
+
+    private func addFromPasteboard() {
+        guard let text = UIPasteboard.general.string,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            alertText = "剪贴板里没有文字"
+            return
+        }
+        let script = Script(title: "粘贴的稿子 \(store.scripts.count + 1)", text: text)
+        store.upsert(script)
+        alertText = "已粘贴进来，\(text.count) 字"
     }
 
     private func decode(_ data: Data) -> String? {
@@ -196,5 +246,57 @@ struct ScriptListView: View {
             CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
         if let s = String(data: data, encoding: gbk) { return s }
         return String(data: data, encoding: .isoLatin1)
+    }
+}
+
+/// App 文件夹里的文档（文件 App 里能看到的「飞哥提词器」目录 + 分享进来的 Inbox）
+struct InboxPicker: View {
+    @Environment(\.dismiss) private var dismiss
+    var onPick: (URL) -> Void
+
+    @State private var files: [(url: URL, size: Int)] = []
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if files.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("App 文件夹里还没有文档")
+                            .font(.headline)
+                        Text("打开系统「文件」App → 我的 iPhone（或「我的 iPod touch」）→ 飞哥提词器，把 Word 文档拖进去，再回来这里就能看到。")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.vertical, 10)
+                }
+                ForEach(files, id: \.url) { item in
+                    Button {
+                        onPick(item.url)
+                    } label: {
+                        HStack {
+                            Image(systemName: item.url.pathExtension.lowercased() == "docx" ? "doc.richtext" : "doc.text")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.url.lastPathComponent).font(.system(size: 15))
+                                Text("\(max(1, item.size / 1024)) KB")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("App 文件夹")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+            .onAppear { files = DocInbox.localDocuments() }
+        }
     }
 }

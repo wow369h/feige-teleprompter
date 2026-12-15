@@ -1,18 +1,15 @@
 name: Teleprompter
+
 options:
   bundleIdPrefix: com.feige
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
-  generateEmptyDirectories: false
+  minimumXcodeGenVersion: "2.30.0"
 
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    SWIFT_STRICT_CONCURRENCY: minimal
-    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    ALWAYS_SEARCH_USER_PATHS: "NO"
-    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
 
 targets:
   Teleprompter:
@@ -21,23 +18,50 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: Sources
-      - path: Resources
     settings:
       base:
-        INFOPLIST_FILE: Info.plist
-        GENERATE_INFOPLIST_FILE: "NO"
-        PRODUCT_NAME: Teleprompter
         PRODUCT_BUNDLE_IDENTIFIER: com.feige.teleprompter
-        MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "1"
-        TARGETED_DEVICE_FAMILY: "1"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: ""
+        PRODUCT_NAME: Teleprompter
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: "NO"
+        CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGN_IDENTITY: ""
         CODE_SIGNING_REQUIRED: "NO"
-        CODE_SIGNING_ALLOWED: "NO"
-        CODE_SIGN_ENTITLEMENTS: ""
-        DEVELOPMENT_TEAM: ""
-        ONLY_ACTIVE_ARCH: "NO"
-        ARCHS: "arm64"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: 飞哥提词器
+        CFBundleName: Teleprompter
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes:
+          - audio
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Word 文档
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - org.openxmlformats.wordprocessingml.document
+              - com.microsoft.word.doc
+              - public.plain-text
+              - public.comma-separated-values-text
+        NSMicrophoneUsageDescription: 提词器需要用麦克风做 AI 语速跟读，念到哪滚到哪。
+        NSSpeechRecognitionUsageDescription: 提词器需要语音识别，把你说的话对到稿件位置上。
+        ITSAppUsesNonExemptEncryption: false
 
+schemes:
+  Teleprompter:
+    build:
+      targets:
+        Teleprompter: all
+    run:
+      config: Release
+    archive:
+      config: Release
