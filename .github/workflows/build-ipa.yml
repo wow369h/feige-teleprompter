@@ -3,6 +3,9 @@ name: Build IPA
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: 云端 Mac 编译未签名 IPA
@@ -71,4 +74,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f dist
           git commit -m "上传构建产物 ipa [skip ci]" || echo "nothing to commit"
+          git pull --rebase --autostash || true
           git push
