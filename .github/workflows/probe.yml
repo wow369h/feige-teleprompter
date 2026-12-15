@@ -1,0 +1,10 @@
+name: Probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "ubuntu runner ok"; uname -a
