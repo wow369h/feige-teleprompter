@@ -1,6 +1,7 @@
 import Foundation
 import AVKit
 import AVFoundation
+import QuartzCore
 import UIKit
 
 /// 悬浮提词窗：走系统「画中画」，能浮在微信、抖音、相机上面。
@@ -21,6 +22,7 @@ final class PiPPrompter: NSObject, ObservableObject {
     private var controller: AVPictureInPictureController?
     private var possibleObs: NSKeyValueObservation?
     private var deadline: DispatchWorkItem?
+    private var retryTimer: Timer?
     private var timebase: CMTimebase?
     private var retried = 0
 
@@ -62,8 +64,10 @@ final class PiPPrompter: NSObject, ObservableObject {
     func start(script: Script) {
         self.script = script
 
+        RunLog.mark("悬浮窗 start：字数 \(script.text.count)")
         guard isSupported else {
             statusText = "这台手机不支持画中画，悬浮窗用不了"
+            RunLog.log("PiP 不支持（isPictureInPictureSupported=false）")
             return
         }
 
@@ -80,10 +84,10 @@ final class PiPPrompter: NSObject, ObservableObject {
         layout()
         setupTimebase()
         attachHost()
-        buildController()
-
-        // 先推几帧，显示层有画面了系统才认这个画中画
+        // 先把画面推进层里：显示层有内容，系统才会认为这个画中画可用
         drawFrame()
+        drawFrame()
+        buildController()
         drawFrame()
 
         startTimer()
@@ -95,6 +99,8 @@ final class PiPPrompter: NSObject, ObservableObject {
         possibleObs = nil
         deadline?.cancel()
         deadline = nil
+        retryTimer?.invalidate()
+        retryTimer = nil
         controller?.stopPictureInPicture()
         controller = nil
         stopTimer()
@@ -142,8 +148,10 @@ final class PiPPrompter: NSObject, ObservableObject {
                                         options: [.mixWithOthers])
             }
             try session.setActive(true)
+            RunLog.log("音频通道就绪 category=\(session.category.rawValue) mode=\(session.mode.rawValue)")
         } catch {
             statusText = "音频通道打不开：\(error.localizedDescription)"
+            RunLog.log("音频通道失败：\(error.localizedDescription)")
         }
     }
 
@@ -228,11 +236,12 @@ final class PiPPrompter: NSObject, ObservableObject {
     /// 显示层必须挂在一个真实窗口上，挂在 SwiftUI 视图里面板一收就被拆走
     private func attachHost() {
         if let v = hostView, v.window != nil {
-            v.alpha = 0.02
+            v.alpha = 0.05
             return
         }
         guard let win = Self.currentWindow() else {
             statusText = "找不到可用窗口"
+            RunLog.log("PiP 找不到窗口：connectedScenes=\(UIApplication.shared.connectedScenes.count)")
             return
         }
         let size = renderSize
@@ -241,13 +250,15 @@ final class PiPPrompter: NSObject, ObservableObject {
         v.backgroundColor = .clear
         v.isUserInteractionEnabled = false
         v.clipsToBounds = true
-        v.alpha = 0.02
+        // 不能设成 0：alpha 为 0 系统会当成不可见，画中画永远不就绪；0.05 肉眼几乎看不见
+        v.alpha = 0.05
         displayLayer.frame = CGRect(origin: .zero, size: size)
         if displayLayer.superlayer == nil {
             v.layer.addSublayer(displayLayer)
         }
         win.addSubview(v)
         hostView = v
+        RunLog.log("PiP 宿主视图已挂上 window=\(Int(win.bounds.width))x\(Int(win.bounds.height)) key=\(win.isKeyWindow)")
     }
 
     private static func currentWindow() -> UIWindow? {
@@ -281,48 +292,78 @@ final class PiPPrompter: NSObject, ObservableObject {
     private func beginStartFlow() {
         starting = true
         deadline?.cancel()
+        deadline = nil
+        retryTimer?.invalidate()
+        retryTimer = nil
+        retried = 0
 
         guard let c = controller else {
             starting = false
             statusText = "画中画控制器创建失败"
+            RunLog.log("PiP 控制器创建失败")
             return
         }
 
-        if c.isPictureInPicturePossible {
-            c.startPictureInPicture()
-        } else {
-            // 等系统把状态变成可用，通常一两帧之后
-            possibleObs = c.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] ctrl, _ in
-                guard let self = self else { return }
-                guard ctrl.isPictureInPicturePossible else { return }
-                self.possibleObs?.invalidate()
-                self.possibleObs = nil
-                self.deadline?.cancel()
-                self.deadline = nil
-                ctrl.startPictureInPicture()
-            }
+        RunLog.log("PiP 申请开始 possible=\(c.isPictureInPicturePossible) layerReady=\(displayLayer.isReadyForDisplay) layerStatus=\(displayLayer.status.rawValue) appState=\(UIApplication.shared.applicationState.rawValue)")
+
+        observePossible(c)
+        if c.isPictureInPicturePossible { requestStart() }
+
+        // iOS 里 possible 常常要两三秒才变 true，所以每隔 1.2 秒重建一次控制器（重建会让系统重新评估），
+        // 最多十次。以前这里是 4 秒一次性判定，报完错就彻底放弃，等于一次没成就不给机会。
+        let t = Timer(timeInterval: 1.2, repeats: true) { [weak self] _ in
+            self?.retryTick()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        retryTimer = t
+    }
+
+    private func observePossible(_ c: AVPictureInPictureController) {
+        possibleObs?.invalidate()
+        possibleObs = c.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] ctrl, _ in
+            guard let self = self else { return }
+            RunLog.log("PiP possible 变为 \(ctrl.isPictureInPicturePossible)")
+            guard ctrl.isPictureInPicturePossible else { return }
+            self.requestStart()
+        }
+    }
+
+    private func requestStart() {
+        guard let c = controller, starting, !active else { return }
+        guard c.isPictureInPicturePossible else { return }
+        RunLog.log("PiP 调用 startPictureInPicture")
+        c.startPictureInPicture()
+    }
+
+    private func retryTick() {
+        guard starting, !active else {
+            retryTimer?.invalidate()
+            retryTimer = nil
+            return
+        }
+        retried += 1
+        guard retried <= 10 else {
+            retryTimer?.invalidate()
+            retryTimer = nil
+            starting = false
+            let possible = controller?.isPictureInPicturePossible ?? false
+            statusText = possible
+                ? "画中画被系统拦住了：设置 → 通用 → 画中画，打开「自动开启画中画」"
+                : "悬浮窗没起来：系统没给画中画窗口。把 App 留在前台再点一次；还不行就导出日志发我"
+            RunLog.log("PiP 放弃 possible=\(possible) layerReady=\(displayLayer.isReadyForDisplay) layerStatus=\(displayLayer.status.rawValue) retried=\(retried)")
+            return
         }
 
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
-            guard !self.active else { return }
-            let possible = self.controller?.isPictureInPicturePossible ?? false
-            if possible && self.retried < 3 {
-                self.retried += 1
-                self.statusText = "系统没给窗口，第 \(self.retried) 次重试…"
-                self.attachHost()
-                self.buildController()
-                self.drawFrame()
-                self.beginStartFlow()
-                return
-            }
-            self.starting = false
-            self.statusText = possible
-                ? "画中画被系统拦住了：设置 → 通用 → 画中画，打开「自动开启画中画」"
-                : "画中画没就绪：把 App 留在前台再点一次，或确认系统设置里画中画是开着的"
+        statusText = "正在申请悬浮窗…第 \(retried) 次"
+        attachHost()
+        drawFrame()
+        buildController()
+        drawFrame()
+        if let c = controller {
+            observePossible(c)
+            RunLog.log("PiP 第 \(retried) 次重建 controller possible=\(c.isPictureInPicturePossible) layerReady=\(displayLayer.isReadyForDisplay)")
+            if c.isPictureInPicturePossible { requestStart() }
         }
-        deadline = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: work)
     }
 
     // MARK: - 排版
@@ -335,6 +376,7 @@ final class PiPPrompter: NSObject, ObservableObject {
 
     private func layout() {
         guard let script = script else { return }
+        let t0 = CACurrentMediaTime()
 
         let layoutW = swapped ? renderSize.height : renderSize.width
         let layoutH = swapped ? renderSize.width : renderSize.height
@@ -367,6 +409,7 @@ final class PiPPrompter: NSObject, ObservableObject {
         container = box
         textView = tv
         contentHeight = max(fitted.height, layoutH)
+        RunLog.log("PiP 排版 \(script.text.count) 字，内容高 \(Int(contentHeight))，耗时 \(Int((CACurrentMediaTime() - t0) * 1000))ms")
     }
 
     /// 悬浮窗比全屏小，字号按同一滑块缩一档
@@ -544,16 +587,24 @@ final class PiPPrompter: NSObject, ObservableObject {
 extension PiPPrompter: AVPictureInPictureControllerDelegate {
 
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        RunLog.mark("悬浮窗已浮起来 ✓")
         active = true
         starting = false
         statusText = ""
         deadline?.cancel()
         deadline = nil
+        retryTimer?.invalidate()
+        retryTimer = nil
         possibleObs?.invalidate()
         possibleObs = nil
     }
 
+    func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        RunLog.log("PiP willStart 回调")
+    }
+
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        RunLog.log("PiP didStop 回调")
         active = false
         starting = false
         stopTimer()
@@ -562,6 +613,7 @@ extension PiPPrompter: AVPictureInPictureControllerDelegate {
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
                                     failedToStartPictureInPictureWithError error: Error) {
+        RunLog.log("PiP 启动失败：\(error.localizedDescription) code=\((error as NSError).code) domain=\((error as NSError).domain)")
         active = false
         starting = false
         statusText = "悬浮窗没起来：\(error.localizedDescription)"

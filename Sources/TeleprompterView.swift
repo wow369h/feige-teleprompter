@@ -65,10 +65,14 @@ struct TeleprompterView: View {
             if settings.mode == .ai { startFollow() }
         }
         .onDisappear {
-            RunLog.mark("离开提词")
+            RunLog.mark("离开提词（悬浮窗 active=\(pip.active) starting=\(pip.starting)）")
             UIApplication.shared.isIdleTimerDisabled = false
-            follower.stop()
-            pip.stop()
+            // 悬浮窗正在起 / 已经起来时，识别和音频都不能停：
+            // 停了麦克风，AI 跟读就断，音频会话一关还会把保活静音播也一起掐掉
+            if !pip.active && !pip.starting {
+                follower.stop()
+                pip.stop()
+            }
         }
         .onChange(of: signature) { _ in
             rebuild()
@@ -446,11 +450,11 @@ struct SettingsPanel: View {
             if pip.active || pip.starting {
                 pip.stop()
             } else {
+                // 先起悬浮窗再退界面：反过来的话 onDisappear 里的 pip.stop() 会把刚起来的窗口掐掉，
+                // 这也是之前「点开启悬浮窗没反应」的直接原因之一。
                 let s = script
+                pip.start(script: s)
                 dismiss()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                    pip.start(script: s)
-                }
             }
         } label: {
             Text(pip.starting ? "正在打开悬浮窗…" : (pip.active ? "关闭悬浮窗" : "开启悬浮窗"))

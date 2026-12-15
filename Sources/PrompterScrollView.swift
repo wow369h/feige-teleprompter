@@ -176,8 +176,11 @@ struct PrompterScroll: UIViewRepresentable {
                           - tv.bounds.height * 0.30
                 let target = min(max(0, aim), maxY)
                 let diff = target - y
+                // 限速：一秒最多走 1.2 屏。识别偶尔跳一个错位置时，不至于整屏文字瞬间跑空
+                let maxStep = max(40, tv.bounds.height * 1.2 * CGFloat(dt))
                 if abs(diff) > 0.8 {
-                    y = min(maxY, max(0, y + diff * min(1, CGFloat(dt) * 4)))
+                    let step = min(abs(diff), maxStep)
+                    y = min(maxY, max(0, y + (diff > 0 ? step : -step)))
                     tv.setContentOffset(CGPoint(x: 0, y: y), animated: false)
                 }
                 return
