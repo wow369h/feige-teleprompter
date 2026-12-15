@@ -10,6 +10,9 @@ private struct HeightKey: PreferenceKey {
 
 struct TeleprompterView: View {
     let script: Script
+    /// 从 App 启动直接进这里时，用它打开稿件库
+    var onOpenLibrary: (() -> Void)? = nil
+    var onExit: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
 
@@ -342,9 +345,13 @@ struct TeleprompterView: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    dismiss()
+                    if let onExit = onExit {
+                        onExit()
+                    } else {
+                        dismiss()
+                    }
                 } label: {
-                    Text("退出提词")
+                    Text(onExit == nil ? "退出提词" : "稿件库")
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(RoundedRectangle(cornerRadius: 10).fill(Color.red.opacity(0.28)))

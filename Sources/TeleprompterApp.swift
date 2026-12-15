@@ -6,7 +6,7 @@ struct TeleprompterApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ScriptListView()
+            RootView()
                 .environmentObject(store)
                 .preferredColorScheme(.dark)
         }
