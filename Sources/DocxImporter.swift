@@ -205,6 +205,20 @@ final class DocxDocumentParser: NSObject, XMLParserDelegate {
 
     private(set) var runs: [RichRun] = []
 
+    // Word 的正文 XML 里，元素是带前缀的 w:p / w:r，但不同系统版本或解析设置下
+    // 回调里可能拿到带前缀名，也可能只拿到本地名，这里统一成不带前缀再判断，
+    // 避免"文档读到了却一个字都没解析出来"。
+    private func local(_ name: String) -> String {
+        if let i = name.lastIndex(of: ":") { return String(name[name.index(after: i)...]) }
+        return name
+    }
+
+    private func val(_ attrs: [String: String], _ key: String) -> String? {
+        if let v = attrs[key] { return v }
+        for (k, v) in attrs where k.hasSuffix(":" + key) { return v }
+        return nil
+    }
+
     private var buffer = ""
     private var bold = false
     private var italic = false
@@ -223,7 +237,43 @@ final class DocxDocumentParser: NSObject, XMLParserDelegate {
         parser.shouldProcessNamespaces = false
         parser.parse()
         flushRun()
+        if runs.isEmpty {
+            // 兜底：XMLParser 万一没吐出东西（结构怪异 / 带奇怪实体），
+            // 直接按标签把文字抓出来，宁可丢格式也不能一个字都读不到。
+            runs = DocxDocumentParser.fallbackText(data)
+        }
         return runs
+    }
+
+    /// 最粗暴的兜底：抓 <w:t> 之间的字，遇到段落结束换行
+    static func fallbackText(_ data: Data) -> [RichRun] {
+        guard let raw = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
+            return []
+        }
+        var out: [RichRun] = []
+        var current = ""
+        let pattern = "<w:t(?:\\s[^>]*)?>([\\s\\S]*?)</w:t>|</w:p>"
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = raw as NSString
+        re.enumerateMatches(in: raw, range: NSRange(location: 0, length: ns.length)) { match, _, _ in
+            guard let m = match else { return }
+            if m.range(at: 1).location != NSNotFound {
+                current += decodeEntities(ns.substring(with: m.range(at: 1)))
+            } else if !current.isEmpty {
+                out.append(RichRun(text: current + "\n"))
+                current = ""
+            }
+        }
+        if !current.isEmpty { out.append(RichRun(text: current)) }
+        return out
+    }
+
+    private static func decodeEntities(_ s: String) -> String {
+        s.replacingOccurrences(of: "&lt;", with: "<")
+         .replacingOccurrences(of: "&gt;", with: ">")
+         .replacingOccurrences(of: "&quot;", with: "\"")
+         .replacingOccurrences(of: "&apos;", with: "'")
+         .replacingOccurrences(of: "&amp;", with: "&")
     }
 
     func parser(_ parser: XMLParser,
@@ -232,15 +282,15 @@ final class DocxDocumentParser: NSObject, XMLParserDelegate {
                 qualifiedName qName: String?,
                 attributes attrs: [String: String] = [:]) {
 
-        switch elementName {
-        case "w:p":
+        switch local(elementName) {
+        case "p":
             flushRun()
             paragraphBg = nil
-        case "w:pPr":
+        case "pPr":
             inParagraphProps = true
-        case "w:rPr":
+        case "rPr":
             inRunProps = true
-        case "w:r":
+        case "r":
             flushRun()
             inRun = true
             bold = false
@@ -248,31 +298,31 @@ final class DocxDocumentParser: NSObject, XMLParserDelegate {
             colorHex = nil
             bgHex = nil
             sizePt = nil
-        case "w:t":
+        case "t":
             inText = true
-        case "w:tab":
+        case "tab":
             if inRun { buffer += "\t" }
-        case "w:br":
+        case "br":
             if inRun { buffer += "\n" }
-        case "w:b":
+        case "b":
             if inRunProps { bold = isOn(attrs) }
-        case "w:i":
+        case "i":
             if inRunProps { italic = isOn(attrs) }
-        case "w:color":
-            if inRunProps, let v = attrs["w:val"], v.lowercased() != "auto" {
+        case "color":
+            if inRunProps, let v = val(attrs, "val"), v.lowercased() != "auto" {
                 colorHex = v.uppercased()
             }
-        case "w:sz":
-            if inRunProps, let v = attrs["w:val"], let n = Double(v), n > 0 {
+        case "sz":
+            if inRunProps, let v = val(attrs, "val"), let n = Double(v), n > 0 {
                 sizePt = n / 2.0
             }
-        case "w:shd":
-            if let fill = attrs["w:fill"]?.uppercased(), fill != "AUTO", fill.count == 6 {
+        case "shd":
+            if let fill = val(attrs, "fill")?.uppercased(), fill != "AUTO", fill.count == 6 {
                 if inRunProps { bgHex = fill }
                 else if inParagraphProps { paragraphBg = fill }
             }
-        case "w:highlight":
-            if inRunProps, let v = attrs["w:val"]?.lowercased(), let hex = DocxDocumentParser.highlight[v] {
+        case "highlight":
+            if inRunProps, let v = val(attrs, "val")?.lowercased(), let hex = DocxDocumentParser.highlight[v] {
                 bgHex = hex
             }
         default:
@@ -285,18 +335,18 @@ final class DocxDocumentParser: NSObject, XMLParserDelegate {
                 namespaceURI: String?,
                 qualifiedName qName: String?) {
 
-        switch elementName {
-        case "w:t":
+        switch local(elementName) {
+        case "t":
             inText = false
-        case "w:r":
+        case "r":
             flushRun()
             inRun = false
             inRunProps = false
-        case "w:rPr":
+        case "rPr":
             inRunProps = false
-        case "w:pPr":
+        case "pPr":
             inParagraphProps = false
-        case "w:p":
+        case "p":
             flushRun()
             runs.append(RichRun(text: "\n", bgHex: paragraphBg))
             paragraphBg = nil
@@ -321,7 +371,7 @@ final class DocxDocumentParser: NSObject, XMLParserDelegate {
     }
 
     private func isOn(_ attrs: [String: String]) -> Bool {
-        guard let v = attrs["w:val"]?.lowercased() else { return true }
+        guard let v = val(attrs, "val")?.lowercased() else { return true }
         return !(v == "0" || v == "false" || v == "off")
     }
 
