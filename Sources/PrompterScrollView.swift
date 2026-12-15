@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import QuartzCore
 
 /// 提词主界面里真正滚字的那一层。
 ///
@@ -106,11 +107,15 @@ struct PrompterScroll: UIViewRepresentable {
 
             guard let tv else { return }
             let insetChanged = abs(appliedTopInset - topInset) > 0.5
+            // 内容也要算进 key：只比设置的话，首次（正文还没建好）那次 apply 之后
+            // 正文到了 key 却没变，文字永远不显示——之前整屏全黑就是这个原因
+            let contentKey = "\(signature)#\(attributed.length)#\(attributed.string.hashValue)"
 
-            if signature != appliedSignature || insetChanged {
-                appliedSignature = signature
+            if contentKey != appliedSignature || insetChanged {
+                appliedSignature = contentKey
                 appliedTopInset = topInset
                 let keep = tv.contentOffset.y
+                let t0 = CACurrentMediaTime()
                 RunLog.mark("开始排版 \(attributed.length) 字，inset=\(Int(inset))")
                 tv.textContainerInset = UIEdgeInsets(top: topInset,
                                                      left: inset,
@@ -118,7 +123,7 @@ struct PrompterScroll: UIViewRepresentable {
                                                      right: inset)
                 tv.attributedText = attributed
                 tv.layoutIfNeeded()
-                RunLog.mark("排版完成 contentSize=\(Int(tv.contentSize.height)) 屏高=\(Int(tv.bounds.height))")
+                RunLog.mark("排版完成 contentSize=\(Int(tv.contentSize.height)) 屏高=\(Int(tv.bounds.height)) 耗时\(Int((CACurrentMediaTime() - t0) * 1000))ms")
                 // 换字号/换色以后位置尽量留住，别跳回开头
                 let maxY = max(0, tv.contentSize.height - tv.bounds.height + tv.contentInset.bottom)
                 tv.contentOffset = CGPoint(x: 0, y: min(max(0, keep), maxY))

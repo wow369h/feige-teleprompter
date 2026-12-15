@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import QuartzCore
 
 /// 提词主界面。设置项跟悬浮窗共用一份，改了立刻同步到画中画里。
 struct TeleprompterView: View {
@@ -177,9 +178,11 @@ struct TeleprompterView: View {
     // MARK: - 逻辑
 
     private func rebuild() {
+        let t0 = CACurrentMediaTime()
         attributed = PrompterText.attributed(script: script,
                                              settings: settings,
                                              fontSize: CGFloat(settings.fontSize))
+        RunLog.log("rebuild 富文本 \(attributed.length) 字，耗时 \(Int((CACurrentMediaTime() - t0) * 1000))ms")
     }
 
     private func startFollow() {
