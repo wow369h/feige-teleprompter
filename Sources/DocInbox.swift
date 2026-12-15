@@ -15,9 +15,11 @@ enum DocInbox {
         documentsURL.appendingPathComponent("Inbox")
     }
 
-    static let textExtensions: Set<String> = ["docx", "doc", "txt", "md", "text", "rtf"]
+    static let textExtensions: Set<String> = ["docx", "doc", "txt", "md", "text", "rtf", "csv"]
+    static let skipExtensions: Set<String> = ["jpg", "jpeg", "png", "gif", "heic", "mp4", "mov", "mp3", "m4a", "zip", "ipa"]
 
     /// App 自己能直接看到的文档（拷进来的 + 分享进来的）
+    /// 微信 / QQ 传过来的 Word 经常没有扩展名或者被改名，所以不按扩展名死筛，只排除图片视频这类。
     static func localDocuments() -> [(url: URL, size: Int)] {
         let fm = FileManager.default
         var out: [(URL, Int)] = []
@@ -26,8 +28,9 @@ enum DocInbox {
                                                          includingPropertiesForKeys: [.fileSizeKey],
                                                          options: [.skipsHiddenFiles]) else { continue }
             for url in list {
-                guard textExtensions.contains(url.pathExtension.lowercased()) else { continue }
+                guard !skipExtensions.contains(url.pathExtension.lowercased()) else { continue }
                 guard !url.lastPathComponent.hasPrefix("导入_") else { continue }
+                guard !url.lastPathComponent.hasPrefix(".") else { continue }
                 let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                 out.append((url, size))
             }
@@ -65,5 +68,10 @@ enum DocInbox {
 
     static func isZip(_ data: Data) -> Bool {
         data.count > 4 && data[0] == 0x50 && data[1] == 0x4B
+    }
+
+    /// 老版 Word（Word 97-2003）是 OLE 复合文档，头固定 D0 CF 11 E0
+    static func isOldDoc(_ data: Data) -> Bool {
+        data.count > 8 && data[0] == 0xD0 && data[1] == 0xCF && data[2] == 0x11 && data[3] == 0xE0
     }
 }

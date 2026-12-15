@@ -199,11 +199,16 @@ struct ScriptListView: View {
     }
 
     private func ingest(name: String, data: Data, ext: String) {
-        let isWord = ext == "docx" || ext == "doc" || DocInbox.isZip(data)
+        let zip = DocInbox.isZip(data)
+        let isWord = ext == "docx" || ext == "doc" || zip
 
         if isWord {
-            if ext == "doc" && !DocInbox.isZip(data) {
-                alertText = "这是老版 .doc 格式，在 Word 里「另存为」.docx 再导入"
+            if !zip && DocInbox.isOldDoc(data) {
+                alertText = "这是 Word 97-2003 的老 .doc 格式，手机这边解不了。\n在 Word 里「另存为」.docx 再导入就行。"
+                return
+            }
+            guard zip else {
+                alertText = "这个文件不是标准的 .docx。\n可以在 Word / WPS 里重新「另存为」.docx 再试。"
                 return
             }
             switch RichImporter.importDocx(data: data) {

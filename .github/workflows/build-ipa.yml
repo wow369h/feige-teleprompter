@@ -52,12 +52,12 @@ jobs:
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP" out/Payload/
           cd out
-          zip -qry "飞哥AI提词器-未签名.ipa" Payload
-          ls -lh "飞哥AI提词器-未签名.ipa"
+          zip -qry "飞哥提词器-未签名.ipa" Payload
+          ls -lh "飞哥提词器-未签名.ipa"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: 飞哥AI提词器-ipa
+          name: 飞哥提词器-ipa
           path: out/*.ipa
           if-no-files-found: error
           retention-days: 30
