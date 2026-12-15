@@ -103,9 +103,11 @@ struct ScriptEditorView: View {
         guard loaded else { return }
         guard var script = store.scripts.first(where: { $0.id == scriptID }) else { return }
         script.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if plainMode {
+        // 当前显示的是纯文本编辑器时，编辑器里的东西就是正文。
+        // （之前只在"点过改文字"后才写回，新建/粘贴的稿子保存下来是 0 字）
+        if preview == nil {
             script.text = text
-            script.runs = nil
+            if plainMode { script.runs = nil }
         }
         script.updatedAt = Date()
         store.upsert(script)
