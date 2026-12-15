@@ -61,3 +61,14 @@ jobs:
           path: out/*.ipa
           if-no-files-found: error
           retention-days: 30
+
+      - name: 把 ipa 直接提交回仓库
+        run: |
+          set -e
+          mkdir -p dist
+          cp out/*.ipa "dist/飞哥提词器_2026-12-15.ipa"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist
+          git commit -m "上传构建产物 ipa [skip ci]" || echo "nothing to commit"
+          git push
