@@ -289,6 +289,14 @@ final class PiPPrompter: NSObject, ObservableObject {
         controller = c
     }
 
+    /// isReadyForDisplay 要 iOS 17.4+，低版本只记状态码
+    private var layerReadyText: String {
+        if #available(iOS 17.4, *) {
+            return "\(displayLayer.isReadyForDisplay)"
+        }
+        return "n/a"
+    }
+
     private func beginStartFlow() {
         starting = true
         deadline?.cancel()
@@ -304,7 +312,7 @@ final class PiPPrompter: NSObject, ObservableObject {
             return
         }
 
-        RunLog.log("PiP 申请开始 possible=\(c.isPictureInPicturePossible) layerReady=\(displayLayer.isReadyForDisplay) layerStatus=\(displayLayer.status.rawValue) appState=\(UIApplication.shared.applicationState.rawValue)")
+        RunLog.log("PiP 申请开始 possible=\(c.isPictureInPicturePossible) layerReady=\(layerReadyText) layerStatus=\(displayLayer.status.rawValue) appState=\(UIApplication.shared.applicationState.rawValue)")
 
         observePossible(c)
         if c.isPictureInPicturePossible { requestStart() }
@@ -350,7 +358,7 @@ final class PiPPrompter: NSObject, ObservableObject {
             statusText = possible
                 ? "画中画被系统拦住了：设置 → 通用 → 画中画，打开「自动开启画中画」"
                 : "悬浮窗没起来：系统没给画中画窗口。把 App 留在前台再点一次；还不行就导出日志发我"
-            RunLog.log("PiP 放弃 possible=\(possible) layerReady=\(displayLayer.isReadyForDisplay) layerStatus=\(displayLayer.status.rawValue) retried=\(retried)")
+            RunLog.log("PiP 放弃 possible=\(possible) layerReady=\(layerReadyText) layerStatus=\(displayLayer.status.rawValue) retried=\(retried)")
             return
         }
 
@@ -361,7 +369,7 @@ final class PiPPrompter: NSObject, ObservableObject {
         drawFrame()
         if let c = controller {
             observePossible(c)
-            RunLog.log("PiP 第 \(retried) 次重建 controller possible=\(c.isPictureInPicturePossible) layerReady=\(displayLayer.isReadyForDisplay)")
+            RunLog.log("PiP 第 \(retried) 次重建 controller possible=\(c.isPictureInPicturePossible) layerReady=\(layerReadyText)")
             if c.isPictureInPicturePossible { requestStart() }
         }
     }
