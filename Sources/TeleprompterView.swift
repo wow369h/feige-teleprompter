@@ -8,17 +8,6 @@ private struct HeightKey: PreferenceKey {
     }
 }
 
-extension View {
-    // iOS 16 才有 persistentSystemOverlays，15 上原样返回
-    @ViewBuilder func hideSystemOverlays() -> some View {
-        if #available(iOS 16.0, *) {
-            self.persistentSystemOverlays(.hidden)
-        } else {
-            self
-        }
-    }
-}
-
 struct TeleprompterView: View {
     let script: Script
 
@@ -29,8 +18,10 @@ struct TeleprompterView: View {
     @AppStorage("tp.speed") private var speed: Double = 26
     @AppStorage("tp.mirrored") private var mirrored: Bool = false
     @AppStorage("tp.follow") private var follow: Bool = false
+    @AppStorage("pip.backdrop") private var backdropRaw: Int = 0
 
     @StateObject private var follower = SpeechFollower()
+    @ObservedObject private var pip = PiPPrompter.shared
 
     @State private var offset: CGFloat = 0
     @State private var playing: Bool = false
@@ -39,6 +30,7 @@ struct TeleprompterView: View {
     @State private var viewHeight: CGFloat = 0
     @State private var dragBase: CGFloat? = nil
     @State private var lastTick: Date = Date()
+    @State private var richText: NSAttributedString? = nil
     @State private var timer = Timer.publish(every: 0.03, on: .main, in: .common).autoconnect()
 
     private var maxOffset: CGFloat {
@@ -51,25 +43,16 @@ struct TeleprompterView: View {
                 Color.black.ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    VStack(alignment: .leading, spacing: CGFloat(lineSpacing)) {
-                        ForEach(Array(script.lines.enumerated()), id: \.offset) { _, line in
-                            Text(line.isEmpty ? " " : line)
-                                .font(.system(size: CGFloat(fontSize), weight: .semibold))
-                                .foregroundColor(.white)
-                                .lineSpacing(CGFloat(lineSpacing) * 0.4)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .padding(.horizontal, 22)
-                    .background(
-                        GeometryReader { inner in
-                            Color.clear.preference(key: HeightKey.self, value: inner.size.height)
-                        }
-                    )
-                    .padding(.top, viewHeight * 0.34)
-                    .offset(y: -offset)
-                    .scaleEffect(x: mirrored ? -1 : 1, y: 1, anchor: .center)
+                    content
+                        .padding(.horizontal, 22)
+                        .background(
+                            GeometryReader { inner in
+                                Color.clear.preference(key: HeightKey.self, value: inner.size.height)
+                            }
+                        )
+                        .padding(.top, viewHeight * 0.34)
+                        .offset(y: -offset)
+                        .scaleEffect(x: mirrored ? -1 : 1, y: 1, anchor: .center)
 
                     Spacer(minLength: 0)
                 }
@@ -88,40 +71,110 @@ struct TeleprompterView: View {
             .overlay(alignment: .topTrailing) { settingsButton }
             .overlay(alignment: .center) { pauseBadge }
             .overlay(alignment: .bottom) { footer }
+            .overlay(alignment: .topLeading) {
+                PiPHostView(layer: pip.displayLayer)
+                    .frame(width: 2, height: 2)
+                    .opacity(0.02)
+                    .allowsHitTesting(false)
+            }
             .onAppear { viewHeight = geo.size.height }
             .onChange(of: geo.size) { newSize in viewHeight = newSize.height }
         }
         .preferredColorScheme(.dark)
-        .hideSystemOverlays()
+        .persistentSystemOverlays(.hidden)
         .onPreferenceChange(HeightKey.self) { value in
             if value > 0 { contentHeight = value }
         }
         .onReceive(timer) { now in tick(now) }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            rebuildRichText()
             follower.load(script.text)
             if follow { follower.start(script.text) }
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             follower.stop()
+            pip.stop()
         }
         .onChange(of: follow) { isOn in
             if isOn {
+                follower.sharesAudioSession = pip.active
                 follower.start(script.text)
             } else {
                 follower.stop()
+                follower.sharesAudioSession = false
+                pip.voiceMode = false
+            }
+        }
+        .onChange(of: fontSize) { _ in rebuildRichText() }
+        .onChange(of: lineSpacing) { _ in rebuildRichText() }
+        .onChange(of: backdropRaw) { _ in
+            pip.backdrop = currentBackdrop
+            if pip.active {
+                pip.updateAttributed(prompterAttributed())
             }
         }
         .sheet(isPresented: $showPanel) {
-            if #available(iOS 16.0, *) {
-                panel
-                    .presentationDetents([.height(400), .large])
-                    .presentationDragIndicator(.visible)
-            } else {
-                panel
+            panel.presentationDetents([.height(400), .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    // MARK: - 正文
+
+    /// Word 导入的稿件走富文本（保留颜色 / 加粗 / 底色），纯文本稿走原来的白字
+    @ViewBuilder
+    private var content: some View {
+        if let rich = richText {
+            RichTextRender(attributed: rich)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(alignment: .leading, spacing: CGFloat(lineSpacing)) {
+                ForEach(Array(script.lines.enumerated()), id: \.offset) { _, line in
+                    Text(line.isEmpty ? " " : line)
+                        .font(.system(size: CGFloat(fontSize), weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineSpacing(CGFloat(lineSpacing) * 0.4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
+    }
+
+    private func rebuildRichText() {
+        guard let runs = script.runs, !runs.isEmpty else {
+            richText = nil
+            return
+        }
+        richText = RichTextBuilder.build(runs: runs,
+                                         fontSize: CGFloat(fontSize),
+                                         lineSpacing: CGFloat(lineSpacing),
+                                         invertDark: true)
+    }
+
+    /// 悬浮窗用的富文本（窗口小，字号按 0.72 缩一档）
+    private func prompterAttributed() -> NSAttributedString {
+        let size = CGFloat(fontSize) * 0.72
+        let darkBg = currentBackdrop.needsLightText
+        if let runs = script.runs, !runs.isEmpty {
+            return RichTextBuilder.build(runs: runs,
+                                         fontSize: size,
+                                         lineSpacing: CGFloat(lineSpacing),
+                                         invertDark: darkBg)
+        }
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = CGFloat(lineSpacing) * 0.4
+        return NSAttributedString(string: script.text, attributes: [
+            .font: UIFont.systemFont(ofSize: size, weight: .semibold),
+            .foregroundColor: darkBg ? UIColor.white : UIColor.black,
+            .paragraphStyle: para
+        ])
+    }
+
+    private var currentBackdrop: PipBackdrop {
+        PipBackdrop(rawValue: backdropRaw) ?? .black
     }
 
     // MARK: - 覆盖层
@@ -181,7 +234,77 @@ struct TeleprompterView: View {
             sliderRow(title: "速度", value: $speed, range: 5...120, step: 1)
 
             Toggle("左右镜像（提词器玻璃用）", isOn: $mirrored)
-            Toggle("语音跟读（念到哪滚到哪）", isOn: $follow)
+            Toggle("AI语速（台词跟着你念的速度滚）", isOn: $follow)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("悬浮窗底色")
+                    .font(.system(size: 14))
+                HStack(spacing: 10) {
+                    ForEach(PipBackdrop.allCases) { item in
+                        Button {
+                            backdropRaw = item.rawValue
+                        } label: {
+                            VStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(Color(uiColor: item.uiColor))
+                                    .frame(height: 34)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .stroke(Color.white.opacity(backdropRaw == item.rawValue ? 0.95 : 0.18),
+                                                    lineWidth: backdropRaw == item.rawValue ? 2 : 1)
+                                    )
+                                    .overlay(
+                                        Group {
+                                            if item == .transparent {
+                                                Text("透明")
+                                                    .font(.system(size: 10))
+                                                    .foregroundColor(.white.opacity(0.85))
+                                            }
+                                        }
+                                    )
+                                Text(item.title)
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if currentBackdrop == .transparent {
+                    Text("画中画窗口本身是系统图层，纯透明在多数机型显示为黑底；要真抠像建议用绿幕。")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                }
+            }
+
+            Button {
+                if pip.active {
+                    pip.stop()
+                    follower.sharesAudioSession = false
+                } else {
+                    pip.backdrop = currentBackdrop
+                    pip.voiceMode = follow && follower.running
+                    follower.sharesAudioSession = pip.voiceMode
+                    pip.start(attributed: prompterAttributed(), speed: CGFloat(speed))
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: pip.active ? "pip.exit" : "pip.enter")
+                    Text(pip.active ? "关闭悬浮窗" : "开悬浮窗（边用微信边看）")
+                    Spacer()
+                }
+                .padding(.vertical, 10)
+                .padding(.horizontal, 12)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+            .foregroundColor(.white)
+
+            if !pip.message.isEmpty {
+                Text(pip.message)
+                    .font(.caption)
+                    .foregroundColor(.orange)
+            }
 
             if follow {
                 Text(follower.statusText)
@@ -254,7 +377,11 @@ struct TeleprompterView: View {
         guard dt > 0, dt < 0.5 else { return }
 
         if follow && follower.running {
-            let target = CGFloat(follower.progress) * maxOffset
+            // 和开拍 AI 语速一致：念到的那一行平滑走到屏幕偏上，停口就停
+            pip.voiceMode = true
+            pip.setProgress(CGFloat(follower.progress))
+            let aim = CGFloat(follower.progress) * contentHeight - viewHeight * 0.30
+            let target = clamp(aim)
             let diff = target - offset
             if abs(diff) > 0.6 {
                 offset = clamp(offset + diff * min(1, CGFloat(dt) * 4))
@@ -262,6 +389,7 @@ struct TeleprompterView: View {
             return
         }
 
+        pip.voiceMode = false
         guard playing else { return }
         offset = clamp(offset + CGFloat(speed) * CGFloat(dt))
         if offset >= maxOffset - 0.5 {

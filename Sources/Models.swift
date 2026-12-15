@@ -6,9 +6,13 @@ struct Script: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var title: String = ""
     var text: String = ""
+    var runs: [RichRun]? = nil      // Word 导入时保留的样式，纯文本稿为 nil
     var updatedAt: Date = Date()
 
     var charCount: Int { text.count }
+
+    /// 是否是带格式（Word/RTF 导入）的稿件
+    var isRich: Bool { !(runs?.isEmpty ?? true) }
 
     // 按行拆分，空行保留（提词时用来停顿）
     var lines: [String] {
@@ -40,7 +44,9 @@ final class ScriptStore: ObservableObject {
             欢迎使用飞哥（悠哉）AI 跟读提词器 iOS 版。
 
             一、导入话术
-            点左上角「下载」图标，选一个 txt 文件；或者在列表里点「＋」新建，把话术粘进去。中文 UTF-8 和 GBK 的 txt 都能读。
+            点左上角「下载」图标：可以选 txt，也可以直接选 Word 文档（.docx）。
+            Word 里的字体颜色、加粗、字体底色都会原样保留到提词界面。
+            老版 .doc 请先在 Word 里另存为 .docx。
 
             二、开始提词
             点某篇标题就开始全屏提词，文稿自动往上滚。
@@ -52,10 +58,7 @@ final class ScriptStore: ObservableObject {
             右上角小图标：字号、速度、镜像、语音跟读。
 
             四、语音跟读
-            打开「语音跟读」并允许麦克风和语音识别，你念到哪，文稿就滚到哪；念停它就停在原行。第一次会跳系统授权弹窗。
-
-            五、说明
-            这是原生 iOS 版，和 Windows 上的 exe 不通用，话术稿需要各自导入一份。
+            打开「语音跟读」并允许麦克风和语音识别，你念到哪，文稿就滚到哪。
             """
         )
     }

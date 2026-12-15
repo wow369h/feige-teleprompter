@@ -43,6 +43,10 @@
 	<string>提词器要用麦克风听你朗读，才能跟着你的声音滚动。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>提词器要把你说的话转成文字，判断你读到哪一行。</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>

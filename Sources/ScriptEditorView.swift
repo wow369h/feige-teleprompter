@@ -1,20 +1,19 @@
 import SwiftUI
-import UIKit
 
 struct ScriptEditorView: View {
-    let scriptID: UUID?
+    let scriptID: UUID
 
     @EnvironmentObject private var store: ScriptStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var workingID: UUID? = nil
     @State private var title: String = ""
     @State private var text: String = ""
     @State private var loaded = false
+    @State private var plainMode = false
+    @State private var preview: NSAttributedString? = nil
 
-    init(scriptID: UUID?) {
-        self.scriptID = scriptID
-        UITextView.appearance().backgroundColor = .clear
+    private var current: Script? {
+        store.scripts.first(where: { $0.id == scriptID })
     }
 
     var body: some View {
@@ -27,30 +26,71 @@ struct ScriptEditorView: View {
 
             Divider()
 
-            TextEditor(text: $text)
-                .font(.system(size: 16))
-                .lineSpacing(6)
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
+            if let rich = preview, !plainMode {
+                ScrollView {
+                    RichTextRender(attributed: rich)
+                        .padding(16)
+                }
+                .background(Color.black)
 
-            HStack {
-                Text("\(text.count) 字")
+                HStack(spacing: 10) {
+                    Text("Word 原格式已保留")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button("改文字（会丢格式）") {
+                        plainMode = true
+                        if var script = current {
+                            script.runs = nil
+                            script.updatedAt = Date()
+                            store.upsert(script)
+                        }
+                        preview = nil
+                    }
                     .font(.caption)
-                    .foregroundColor(.secondary)
-                Spacer()
-                Text("每段一行，空行＝停顿")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            } else {
+                TextEditor(text: $text)
+                    .font(.system(size: 16))
+                    .lineSpacing(6)
+                    .scrollContentBackground(.hidden)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+
+                HStack {
+                    Text("\(text.count) 字")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Text("每段一行，空行＝停顿")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
         }
-        .navigationTitle(scriptID == nil ? "新建话术" : "编辑话术")
+        .navigationTitle("编辑话术")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear(perform: load)
+        .onAppear {
+            guard !loaded else { return }
+            if let script = current {
+                title = script.title
+                text = script.text
+                if let runs = script.runs, !runs.isEmpty {
+                    preview = RichTextBuilder.build(runs: runs,
+                                                    fontSize: 28,
+                                                    lineSpacing: 12,
+                                                    invertDark: true)
+                }
+            }
+            loaded = true
+        }
         .onDisappear { save() }
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
                 Button("保存") {
                     save()
                     dismiss()
@@ -59,26 +99,14 @@ struct ScriptEditorView: View {
         }
     }
 
-    private func load() {
-        guard !loaded else { return }
-        loaded = true
-        if let id = scriptID, let script = store.scripts.first(where: { $0.id == id }) {
-            workingID = id
-            title = script.title
-            text = script.text
-        } else {
-            let created = store.addNew()
-            workingID = created.id
-            title = created.title
-            text = created.text
-        }
-    }
-
     private func save() {
-        guard loaded, let id = workingID else { return }
-        guard var script = store.scripts.first(where: { $0.id == id }) else { return }
+        guard loaded else { return }
+        guard var script = store.scripts.first(where: { $0.id == scriptID }) else { return }
         script.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        script.text = text
+        if plainMode {
+            script.text = text
+            script.runs = nil
+        }
         script.updatedAt = Date()
         store.upsert(script)
     }

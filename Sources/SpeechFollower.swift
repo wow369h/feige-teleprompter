@@ -11,13 +11,15 @@ final class SpeechFollower: ObservableObject {
     @Published var statusText: String = "未开启"
     @Published var heardText: String = ""
 
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
+    private var recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private let engine = AVAudioEngine()
     private var tapInstalled = false
     private var restartCount = 0
     private var wanted = false
+    /// 悬浮窗占着播放通道时置 true，改成边录边放，否则会互相顶掉
+    var sharesAudioSession = false
 
     // 去掉空白和标点后的全文，以及每个字在原文里的位置
     private var flat: [Character] = []
@@ -26,6 +28,24 @@ final class SpeechFollower: ObservableObject {
     private var totalChars: Int = 1
 
     // MARK: - 文稿
+
+    /// 中英文都吃：中文稿用中文识别器（夹英文也认），英文占多数时换英文识别器
+    static func pickRecognizer(for text: String) -> SFSpeechRecognizer? {
+        var han = 0
+        var latin = 0
+        for u in text.unicodeScalars {
+            if (0x4E00...0x9FFF).contains(u.value) {
+                han += 1
+            } else if u.isASCII && CharacterSet.letters.contains(u) {
+                latin += 1
+            }
+        }
+        let identifier = (latin > han) ? "en-US" : "zh-CN"
+        if let r = SFSpeechRecognizer(locale: Locale(identifier: identifier)) {
+            return r
+        }
+        return SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
+    }
 
     func load(_ text: String) {
         var chars: [Character] = []
@@ -51,6 +71,9 @@ final class SpeechFollower: ObservableObject {
     func start(_ text: String) {
         stop()
         load(text)
+        if let picked = Self.pickRecognizer(for: text) {
+            recognizer = picked
+        }
         wanted = true
         running = true
         restartCount = 0
@@ -104,7 +127,13 @@ final class SpeechFollower: ObservableObject {
 
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.record, mode: .measurement, options: [])
+            if sharesAudioSession {
+                try session.setCategory(.playAndRecord,
+                                        mode: .measurement,
+                                        options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+            } else {
+                try session.setCategory(.record, mode: .measurement, options: [])
+            }
             try session.setActive(true, options: [])
         } catch {
             running = false

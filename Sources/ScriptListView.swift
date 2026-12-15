@@ -5,12 +5,13 @@ import CoreFoundation
 struct ScriptListView: View {
     @EnvironmentObject private var store: ScriptStore
 
+    @State private var path = NavigationPath()
     @State private var prompting: Script? = nil
     @State private var showImporter = false
     @State private var alertText: String? = nil
 
     var body: some View {
-        NavigationView {
+        NavigationStack(path: $path) {
             Group {
                 if store.scripts.isEmpty {
                     VStack(spacing: 14) {
@@ -41,23 +42,29 @@ struct ScriptListView: View {
             }
             .navigationTitle("提词器")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: UUID.self) { id in
+                ScriptEditorView(scriptID: id)
+            }
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         showImporter = true
                     } label: {
                         Image(systemName: "square.and.arrow.down")
                     }
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    NavigationLink(destination: ScriptEditorView(scriptID: nil)) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        let created = store.addNew()
+                        path.append(created.id)
+                    } label: {
                         Image(systemName: "plus")
                     }
                 }
             }
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: [.plainText, .text],
+                allowedContentTypes: importTypes,
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
@@ -79,7 +86,6 @@ struct ScriptListView: View {
                 TeleprompterView(script: script)
             }
         }
-        .navigationViewStyle(.stack)
         .tint(.white)
     }
 
@@ -103,7 +109,9 @@ struct ScriptListView: View {
             }
             .buttonStyle(.plain)
 
-            NavigationLink(destination: ScriptEditorView(scriptID: script.id)) {
+            Button {
+                path.append(script.id)
+            } label: {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 17))
                     .foregroundColor(.secondary)
@@ -126,9 +134,37 @@ struct ScriptListView: View {
         .padding(.vertical, 6)
     }
 
+    private var importTypes: [UTType] {
+        var types: [UTType] = [.plainText, .text]
+        if let docx = UTType(filenameExtension: "docx") { types.append(docx) }
+        if let doc = UTType(filenameExtension: "doc") { types.append(doc) }
+        return types
+    }
+
     private func importFile(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        let ext = url.pathExtension.lowercased()
+
+        // Word 文档：连格式一起导入
+        if ext == "docx" || ext == "doc" {
+            switch RichImporter.importFrom(url: url) {
+            case .success(let imported):
+                let title = url.deletingPathExtension().lastPathComponent
+                var script = Script(title: title, text: imported.plain)
+                script.runs = imported.runs
+                store.upsert(script)
+                if imported.runs != nil {
+                    alertText = "已导入「\(title)」，\(imported.plain.count) 字。字体颜色、加粗、底色都按原文档保留了。"
+                } else {
+                    alertText = "已导入「\(title)」，\(imported.plain.count) 字。"
+                }
+            case .failure(let error):
+                alertText = "导入失败：\(error.localizedDescription)"
+            }
+            return
+        }
 
         guard let data = try? Data(contentsOf: url) else {
             alertText = "读不了这个文件"
