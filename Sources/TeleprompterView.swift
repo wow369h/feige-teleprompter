@@ -1,13 +1,6 @@
 import SwiftUI
 import UIKit
 
-private struct HeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 /// 提词主界面。设置项跟悬浮窗共用一份，改了立刻同步到画中画里。
 struct TeleprompterView: View {
     let script: Script
@@ -20,18 +13,12 @@ struct TeleprompterView: View {
     @ObservedObject private var pip = PiPPrompter.shared
     @StateObject private var follower = SpeechFollower()
 
-    @State private var offset: CGFloat = 0
     @State private var playing: Bool = false
     @State private var showPanel = false
-    @State private var contentHeight: CGFloat = 0
-    @State private var dragBase: CGFloat? = nil
-    @State private var lastTick: Date = Date()
+    @State private var resetToken: Int = 0
     @State private var attributed = NSAttributedString()
-    @State private var timer = Timer.publish(every: 0.03, on: .main, in: .common).autoconnect()
-
-    private var maxOffset: CGFloat {
-        max(0, contentHeight - 1)
-    }
+    /// 只用来把跟读进度同步给画中画（滚动本身在 UITextView 里跑）
+    @State private var progressTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
     /// 设置任何一个字段变了就重排
     private var signature: String {
@@ -64,10 +51,11 @@ struct TeleprompterView: View {
         }
         .preferredColorScheme(.dark)
         .persistentSystemOverlays(.hidden)
-        .onPreferenceChange(HeightKey.self) { value in
-            if value > 0 { contentHeight = value }
+        .onReceive(progressTimer) { _ in
+            if settings.mode == .ai {
+                pip.setProgress(CGFloat(follower.progress))
+            }
         }
-        .onReceive(timer) { now in tick(now) }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             rebuild()
@@ -112,33 +100,20 @@ struct TeleprompterView: View {
     }
 
     private func contentBox(width: CGFloat, height: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            RichTextRender(attributed: attributed)
-                .padding(.horizontal, CGFloat(settings.margin))
-                .background(
-                    GeometryReader { inner in
-                        Color.clear.preference(key: HeightKey.self, value: inner.size.height)
-                    }
-                )
-                .padding(.top, height * 0.34)
-                .offset(y: -offset)
-
-            Spacer(minLength: 0)
-        }
-        .frame(width: width, height: height, alignment: .topLeading)
-        .contentShape(Rectangle())
-        .onTapGesture { togglePlay() }
-        .onTapGesture(count: 2) {
-            offset = 0
-        }
-        .gesture(
-            DragGesture(minimumDistance: 14)
-                .onChanged { value in
-                    if dragBase == nil { dragBase = offset }
-                    offset = clamp((dragBase ?? 0) - value.translation.height)
-                }
-                .onEnded { _ in dragBase = nil }
-        )
+        PrompterScroll(attributed: attributed,
+                       signature: signature,
+                       speed: Double(settings.speed),
+                       playing: playing,
+                       isAI: settings.mode == .ai,
+                       progress: Double(follower.progress),
+                       loop: settings.loop,
+                       topInset: height * 0.34,
+                       inset: CGFloat(settings.margin),
+                       resetToken: resetToken,
+                       onSingleTap: { togglePlay() },
+                       onDoubleTap: { resetToken += 1 })
+            .frame(width: width, height: height)
+            .clipped()
     }
 
     private var settingsButton: some View {
@@ -208,39 +183,6 @@ struct TeleprompterView: View {
 
     private func togglePlay() {
         playing.toggle()
-        lastTick = Date()
-    }
-
-    private func clamp(_ value: CGFloat) -> CGFloat {
-        min(max(value, 0), maxOffset)
-    }
-
-    private func tick(_ now: Date) {
-        let dt = now.timeIntervalSince(lastTick)
-        lastTick = now
-        guard dt > 0, dt < 0.5 else { return }
-
-        if settings.mode == .ai {
-            pip.setProgress(CGFloat(follower.progress))
-            let aim = CGFloat(follower.progress) * contentHeight
-            let target = clamp(aim)
-            let diff = target - offset
-            if abs(diff) > 0.6 {
-                offset = clamp(offset + diff * min(1, CGFloat(dt) * 4))
-            }
-            return
-        }
-
-        guard playing else { return }
-        offset += CGFloat(settings.speed) * CGFloat(dt)
-        if offset >= maxOffset {
-            if settings.loop {
-                offset = 0
-            } else {
-                offset = maxOffset
-                playing = false
-            }
-        }
     }
 }
 
