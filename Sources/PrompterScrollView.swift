@@ -111,11 +111,14 @@ struct PrompterScroll: UIViewRepresentable {
                 appliedSignature = signature
                 appliedTopInset = topInset
                 let keep = tv.contentOffset.y
+                RunLog.mark("开始排版 \(attributed.length) 字，inset=\(Int(inset))")
                 tv.textContainerInset = UIEdgeInsets(top: topInset,
                                                      left: inset,
                                                      bottom: 0,
                                                      right: inset)
                 tv.attributedText = attributed
+                tv.layoutIfNeeded()
+                RunLog.mark("排版完成 contentSize=\(Int(tv.contentSize.height)) 屏高=\(Int(tv.bounds.height))")
                 // 换字号/换色以后位置尽量留住，别跳回开头
                 let maxY = max(0, tv.contentSize.height - tv.bounds.height + tv.contentInset.bottom)
                 tv.contentOffset = CGPoint(x: 0, y: min(max(0, keep), maxY))

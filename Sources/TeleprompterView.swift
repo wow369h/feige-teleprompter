@@ -57,12 +57,15 @@ struct TeleprompterView: View {
             }
         }
         .onAppear {
+            RunLog.mark("进入提词：《\(script.title)》\(script.text.count) 字 rich=\(script.isRich)")
             UIApplication.shared.isIdleTimerDisabled = true
             rebuild()
+            RunLog.mark("正文构建完成，排版中")
             follower.load(script.text)
             if settings.mode == .ai { startFollow() }
         }
         .onDisappear {
+            RunLog.mark("离开提词")
             UIApplication.shared.isIdleTimerDisabled = false
             follower.stop()
             pip.stop()

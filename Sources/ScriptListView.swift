@@ -12,6 +12,8 @@ struct ScriptListView: View {
     @State private var showInbox = false
     @State private var alertText: String? = nil
     @State private var busyText: String? = nil
+    @State private var logShare: SharedFile? = nil
+    @State private var confirmClearLog = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -56,6 +58,21 @@ struct ScriptListView: View {
                             addFromPasteboard()
                         } label: {
                             Label("从剪贴板粘贴文字", systemImage: "doc.on.clipboard")
+                        }
+                        Divider()
+                        Button {
+                            if let url = RunLog.exportCopy() {
+                                logShare = SharedFile(url: url)
+                            } else {
+                                alertText = "还没有日志内容"
+                            }
+                        } label: {
+                            Label("导出运行日志", systemImage: "ladybug")
+                        }
+                        Button(role: .destructive) {
+                            confirmClearLog = true
+                        } label: {
+                            Label("清空日志", systemImage: "trash")
                         }
                     } label: {
                         Image(systemName: "square.and.arrow.down")
@@ -109,6 +126,18 @@ struct ScriptListView: View {
             .fullScreenCover(item: $prompting) { script in
                 TeleprompterView(script: script)
             }
+            .background(
+                Color.clear
+                    .sheet(item: $logShare) { file in
+                        ShareSheet(items: [file.url])
+                    }
+                    .alert("清空日志？", isPresented: $confirmClearLog) {
+                        Button("清空", role: .destructive) { RunLog.clear() }
+                        Button("取消", role: .cancel) { }
+                    } message: {
+                        Text("只会删掉 App 自己的运行记录，不影响稿件")
+                    }
+            )
         }
         .tint(.white)
     }
@@ -183,6 +212,7 @@ struct ScriptListView: View {
     // MARK: - 导入
 
     private func load(url: URL) {
+        RunLog.mark("选文件：\(url.lastPathComponent)")
         busyText = "正在读「\(url.lastPathComponent)」…"
         DispatchQueue.global(qos: .userInitiated).async {
             let result = DocInbox.read(url: url)
@@ -216,8 +246,10 @@ struct ScriptListView: View {
                 var script = Script(title: name, text: imported.plain)
                 script.runs = imported.runs
                 store.upsert(script)
+                RunLog.mark("导入 docx 成功：\(name) \(imported.plain.count) 字 runs=\(imported.runs?.count ?? 0)")
                 alertText = "已导入「\(name)」，\(imported.plain.count) 字。\n字体、字色、加粗、底色都按文档原样保留了。"
             case .failure(let error):
+                RunLog.log("docx 解析失败：\(error.localizedDescription)")
                 alertText = "Word 解析失败：\(error.localizedDescription)"
             }
             return
@@ -230,6 +262,7 @@ struct ScriptListView: View {
         }
         let script = Script(title: name, text: text)
         store.upsert(script)
+        RunLog.mark("导入纯文本成功：\(name) \(text.count) 字")
         alertText = "已导入「\(name)」，可以直接开念了"
     }
 
@@ -305,3 +338,21 @@ struct InboxPicker: View {
         }
     }
 }
+
+// MARK: - 日志导出
+
+struct SharedFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) { }
+}
+
