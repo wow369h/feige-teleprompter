@@ -107,6 +107,18 @@ final class SpeechFollower: ObservableObject {
 
     // MARK: - 开关
 
+    /// 用户手动拖到哪里，就把跟读基准挪到哪里：之后再按识别结果继续往前，
+    /// 不会过两秒又把画面拉回原来的位置
+    func seek(to value: Double) {
+        guard !tokens.isEmpty else { return }
+        let p = min(1, max(0, value))
+        cursor = min(tokens.count, max(0, Int(Double(tokens.count) * p)))
+        let index = min(max(cursor - 1, 0), tokenPos.count - 1)
+        let raw = tokenPos.isEmpty ? 0 : tokenPos[index]
+        progress = min(1, max(0, Double(raw) / Double(totalChars)))
+        RunLog.log("用户拖到 \(Int(p * 100))%，跟读基准已同步")
+    }
+
     func start(_ text: String) {
         stop()
         load(text)

@@ -4,13 +4,14 @@ import QuartzCore
 
 /// 提词主界面里真正滚字的那一层。
 ///
-/// 为什么不用 SwiftUI 的 Text / VStack：二十万字级别的稿子交给 SwiftUI 排版会直接爆掉
-/// （进页面就闪退），而且 offset 由定时器写、手势又被 Text 抢走，拖了会弹回原位。
-/// 这里换成 UITextView（TextKit 自己排版，几十万字也扛得住、自带可拖动滚动），
-/// 自动滚动只是每帧改 contentOffset，用户一按屏幕就让出控制权，松手停在原地不弹回。
+/// 为什么不再用一个 UITextView 装全文：二十万字一次性排版，主线程几百毫秒到几秒起不来，
+/// 之后每帧滚动还要重排整段文本，表现就是「点不动、卡死、滑了又弹回去」。
+/// 这里改成 UITableView 分段：正文先切成小段，表格只排可见的那几屏，
+/// 滚动交给系统自己的 scrollView（惯性、拖动、触摸全部原生），
+/// 程序只在用户没碰屏幕的时候改 contentOffset。
 struct PrompterScroll: UIViewRepresentable {
 
-    var attributed: NSAttributedString
+    var paragraphs: [NSAttributedString]
     var signature: String
     var speed: Double
     var playing: Bool
@@ -22,73 +23,154 @@ struct PrompterScroll: UIViewRepresentable {
     var resetToken: Int
     var onSingleTap: () -> Void
     var onDoubleTap: () -> Void
+    /// 用户手动拖走以后把新位置告诉外面，跟读从这儿继续，别再拉回原处
+    var onUserSeek: (Double) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeUIView(context: Context) -> UITextView {
-        let tv = UITextView()
-        tv.isEditable = false
-        tv.isSelectable = false
-        tv.isScrollEnabled = true
-        tv.backgroundColor = .clear
-        tv.showsVerticalScrollIndicator = false
-        tv.showsHorizontalScrollIndicator = false
-        tv.textContainer.lineFragmentPadding = 0
-        tv.textContainerInset = .zero
-        tv.textContainer.widthTracksTextView = true
-        tv.contentInsetAdjustmentBehavior = .never
-        tv.alwaysBounceVertical = true
+    func makeUIView(context: Context) -> UITableView {
+        let table = UITableView(frame: .zero, style: .plain)
+        table.backgroundColor = .clear
+        table.separatorStyle = .none
+        table.showsVerticalScrollIndicator = false
+        table.contentInsetAdjustmentBehavior = .never
+        table.allowsSelection = false
+        table.estimatedRowHeight = 60
+        table.dataSource = context.coordinator
+        table.delegate = context.coordinator
+        table.register(ParaCell.self, forCellReuseIdentifier: "para")
 
         let double = UITapGestureRecognizer(target: context.coordinator,
-                                           action: #selector(Coordinator.handleDouble(_:)))
+                                            action: #selector(Coordinator.handleDouble(_:)))
         double.numberOfTapsRequired = 2
         let single = UITapGestureRecognizer(target: context.coordinator,
-                                           action: #selector(Coordinator.handleSingle(_:)))
+                                            action: #selector(Coordinator.handleSingle(_:)))
         single.require(toFail: double)
-        tv.addGestureRecognizer(double)
-        tv.addGestureRecognizer(single)
+        table.addGestureRecognizer(double)
+        table.addGestureRecognizer(single)
 
-        context.coordinator.attach(tv)
-        return tv
+        context.coordinator.attach(table)
+        return table
     }
 
-    func updateUIView(_ tv: UITextView, context: Context) {
+    func updateUIView(_ table: UITableView, context: Context) {
         context.coordinator.parent = self
-        context.coordinator.apply(attributed: attributed,
-                                  signature: signature,
-                                  topInset: topInset,
-                                  inset: inset,
-                                  resetToken: resetToken)
+        context.coordinator.sync(paragraphs: paragraphs,
+                                 signature: signature,
+                                 topInset: topInset,
+                                 inset: inset,
+                                 resetToken: resetToken)
         context.coordinator.startIfNeeded()
     }
 
-    static func dismantleUIView(_ tv: UITextView, coordinator: Coordinator) {
+    static func dismantleUIView(_ table: UITableView, coordinator: Coordinator) {
         coordinator.stop()
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    /// 把整篇富文本切成小段：优先按换行，超长的段再按标点断，保留每段的字色/加粗/底色
+    static func splitParagraphs(_ attr: NSAttributedString, maxLen: Int = 220) -> [NSAttributedString] {
+        let text = attr.string as NSString
+        let total = text.length
+        guard total > 0 else { return [] }
+
+        let puncts: Set<unichar> = [0x3002, 0xFF0C, 0xFF1B, 0xFF01, 0xFF1F,
+                                    0x002E, 0x002C, 0x003B, 0x0021, 0x003F, 0x000A]
+        var out: [NSAttributedString] = []
+        var start = 0
+
+        while start < total && out.count < 30000 {
+            var end = start
+            var lineBreak = -1
+            while end < total && (end - start) < maxLen {
+                if text.character(at: end) == 0x000A {
+                    lineBreak = end
+                    break
+                }
+                end += 1
+            }
+
+            if lineBreak >= 0 {
+                if lineBreak > start {
+                    out.append(attr.attributedSubstring(from: NSRange(location: start, length: lineBreak - start)))
+                }
+                start = lineBreak + 1
+            } else if end >= total {
+                out.append(attr.attributedSubstring(from: NSRange(location: start, length: total - start)))
+                start = total
+            } else {
+                var cut = end
+                var k = end - 1
+                while k > start + maxLen / 3 {
+                    if puncts.contains(text.character(at: k)) {
+                        cut = k + 1
+                        break
+                    }
+                    k -= 1
+                }
+                out.append(attr.attributedSubstring(from: NSRange(location: start, length: cut - start)))
+                start = cut
+            }
+        }
+        return out
+    }
+
+    // MARK: - 表格单元
+
+    final class ParaCell: UITableViewCell {
+        let label = UILabel()
+        var insetLeft: CGFloat = 0
+        var insetRight: CGFloat = 0
+        var verticalPad: CGFloat = 6
+
+        override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+            super.init(style: style, reuseIdentifier: reuseIdentifier)
+            backgroundColor = .clear
+            contentView.backgroundColor = .clear
+            selectionStyle = .none
+            label.numberOfLines = 0
+            label.backgroundColor = .clear
+            contentView.addSubview(label)
+        }
+
+        required init?(coder: NSCoder) { fatalError("不支持 storyboard") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let width = max(20, contentView.bounds.width - (insetLeft + insetRight))
+            label.frame = CGRect(x: insetLeft, y: verticalPad,
+                                 width: width,
+                                 height: max(10, contentView.bounds.height - verticalPad * 2))
+        }
+    }
+
+    // MARK: - 驱动
+
+    final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
         var parent: PrompterScroll
-        private weak var tv: UITextView?
+        private weak var table: UITableView?
         private var link: CADisplayLink?
         private var lastStamp: CFTimeInterval = 0
         private var lastTouch: CFTimeInterval = 0
         private var appliedSignature = ""
         private var appliedReset = -1
-        private var appliedTopInset: CGFloat = -1
+        private var appliedInset: CGFloat = -1
+        private var appliedTop: CGFloat = -1
+        private var heights: [CGFloat] = []
+        private var totalHeight: CGFloat = 0
+        private var measuredWidth: CGFloat = 0
 
         init(_ parent: PrompterScroll) {
             self.parent = parent
         }
 
-        func attach(_ tv: UITextView) {
-            self.tv = tv
-            tv.delegate = self
+        func attach(_ table: UITableView) {
+            self.table = table
         }
 
         func startIfNeeded() {
             guard link == nil else { return }
             let l = CADisplayLink(target: self, selector: #selector(frame(_:)))
-            l.preferredFramesPerSecond = 24
+            l.preferredFramesPerSecond = 30
             l.add(to: .main, forMode: .common)
             link = l
             lastStamp = CACurrentMediaTime()
@@ -99,41 +181,97 @@ struct PrompterScroll: UIViewRepresentable {
             link = nil
         }
 
-        func apply(attributed: NSAttributedString,
-                   signature: String,
-                   topInset: CGFloat,
-                   inset: CGFloat,
-                   resetToken: Int) {
+        // MARK: 同步内容
 
-            guard let tv else { return }
-            let insetChanged = abs(appliedTopInset - topInset) > 0.5
-            // 内容也要算进 key：只比设置的话，首次（正文还没建好）那次 apply 之后
-            // 正文到了 key 却没变，文字永远不显示——之前整屏全黑就是这个原因
-            let contentKey = "\(signature)#\(attributed.length)#\(attributed.string.hashValue)"
+        func sync(paragraphs: [NSAttributedString],
+                  signature: String,
+                  topInset: CGFloat,
+                  inset: CGFloat,
+                  resetToken: Int) {
 
-            if contentKey != appliedSignature || insetChanged {
-                appliedSignature = contentKey
-                appliedTopInset = topInset
-                let keep = tv.contentOffset.y
-                let t0 = CACurrentMediaTime()
-                RunLog.mark("开始排版 \(attributed.length) 字，inset=\(Int(inset))")
-                tv.textContainerInset = UIEdgeInsets(top: topInset,
-                                                     left: inset,
-                                                     bottom: 0,
-                                                     right: inset)
-                tv.attributedText = attributed
-                tv.layoutIfNeeded()
-                RunLog.mark("排版完成 contentSize=\(Int(tv.contentSize.height)) 屏高=\(Int(tv.bounds.height)) 耗时\(Int((CACurrentMediaTime() - t0) * 1000))ms")
-                // 换字号/换色以后位置尽量留住，别跳回开头
-                let maxY = max(0, tv.contentSize.height - tv.bounds.height + tv.contentInset.bottom)
-                tv.contentOffset = CGPoint(x: 0, y: min(max(0, keep), maxY))
+            guard let table else { return }
+            // 内容指纹也算进去：只比设置的话，正文后到也不会刷新（上一版整屏全黑就是这个）
+            let key = "\(signature)#\(paragraphs.count)#\(paragraphs.first?.length ?? 0)#\(paragraphs.last?.length ?? 0)"
+
+            if key != appliedSignature {
+                appliedSignature = key
+                heights = []
+                measuredWidth = 0
+                RunLog.mark("分段排版 \(paragraphs.count) 段")
+                table.reloadData()
+                measureIfNeeded()
+                let maxY = max(0, totalHeight - table.bounds.height + table.contentInset.top + table.contentInset.bottom)
+                table.contentOffset = CGPoint(x: 0, y: min(table.contentOffset.y, maxY))
+            }
+
+            if abs(appliedTop - topInset) > 0.5 || abs(appliedInset - inset) > 0.5 {
+                appliedTop = topInset
+                appliedInset = inset
+                table.contentInset = UIEdgeInsets(top: topInset, left: 0, bottom: topInset, right: 0)
+                heights = []
+                measuredWidth = 0
+                measureIfNeeded()
+                table.reloadData()
             }
 
             if resetToken != appliedReset {
                 appliedReset = resetToken
-                tv.setContentOffset(.zero, animated: false)
+                table.setContentOffset(CGPoint(x: 0, y: -topInset), animated: false)
             }
         }
+
+        /// 量一遍每段高度（只在内容/宽度变化时做，段落都很短，很快）
+        private func measureIfNeeded() {
+            guard let table else { return }
+            let width = table.bounds.width
+            guard width > 10 else { return }
+            if abs(width - measuredWidth) < 0.5 && heights.count == parent.paragraphs.count { return }
+
+            let t0 = CACurrentMediaTime()
+            let textW = max(20, width - parent.inset * 2)
+            var sum: CGFloat = 0
+            var result: [CGFloat] = []
+            result.reserveCapacity(parent.paragraphs.count)
+            for para in parent.paragraphs {
+                let box = para.boundingRect(with: CGSize(width: textW, height: .greatestFiniteMagnitude),
+                                            options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                            context: nil)
+                let h = ceil(box.height) + 12
+                result.append(h)
+                sum += h
+            }
+            heights = result
+            totalHeight = sum
+            measuredWidth = width
+            RunLog.log("分段高度 \(result.count) 段，总高 \(Int(sum))，耗时 \(Int((CACurrentMediaTime() - t0) * 1000))ms")
+        }
+
+        // MARK: 数据源
+
+        func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+            parent.paragraphs.count
+        }
+
+        func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+            if heights.count != parent.paragraphs.count {
+                measureIfNeeded()
+            }
+            if indexPath.row < heights.count { return heights[indexPath.row] }
+            return 60
+        }
+
+        func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+            let cell = tableView.dequeueReusableCell(withIdentifier: "para", for: indexPath) as? ParaCell ?? ParaCell()
+            cell.insetLeft = parent.inset
+            cell.insetRight = parent.inset
+            if indexPath.row < parent.paragraphs.count {
+                cell.label.attributedText = parent.paragraphs[indexPath.row]
+            }
+            cell.setNeedsLayout()
+            return cell
+        }
+
+        // MARK: 手势
 
         @objc func handleSingle(_ g: UITapGestureRecognizer) {
             parent.onSingleTap()
@@ -143,50 +281,64 @@ struct PrompterScroll: UIViewRepresentable {
             parent.onDoubleTap()
         }
 
-        // 手指一碰就记下来，松手后 1.2 秒再恢复自动滚动
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             lastTouch = CACurrentMediaTime()
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            if scrollView.isTracking || scrollView.isDragging { lastTouch = CACurrentMediaTime() }
-        }
-
-        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-            lastTouch = CACurrentMediaTime()
+            if scrollView.isTracking || scrollView.isDragging {
+                lastTouch = CACurrentMediaTime()
+            }
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             lastTouch = CACurrentMediaTime()
+            if !decelerate { reportSeek(scrollView) }
         }
 
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            lastTouch = CACurrentMediaTime()
+            reportSeek(scrollView)
+        }
+
+        /// 用户拖到哪，就把跟读基准挪到哪：不然松手一会儿又被拉回原来的位置
+        private func reportSeek(_ scrollView: UIScrollView) {
+            guard totalHeight > 1 else { return }
+            let y = scrollView.contentOffset.y + scrollView.contentInset.top
+            let p = min(1, max(0, y / totalHeight))
+            parent.onUserSeek(Double(p))
+        }
+
+        // MARK: 自动滚动
+
         @objc private func frame(_ l: CADisplayLink) {
-            guard let tv else { return }
+            guard let table else { return }
             let now = CACurrentMediaTime()
             let dt = now - lastStamp
             lastStamp = now
             guard dt > 0, dt < 0.5 else { return }
 
-            let maxY = max(0, tv.contentSize.height - tv.bounds.height + tv.textContainerInset.bottom)
+            let top = table.contentInset.top
+            let maxY = max(0, totalHeight - table.bounds.height + top)
             guard maxY > 1 else { return }
 
-            // 手在屏幕上，或者刚放手：这块时间归用户，程序不动
-            if tv.isTracking || tv.isDragging || tv.isDecelerating { return }
-            if now - lastTouch < 1.2 { return }
+            // 手在屏幕上、或者刚松手：这段时间完全归用户
+            if table.isTracking || table.isDragging || table.isDecelerating { return }
+            if now - lastTouch < 2.5 { return }
 
-            var y = tv.contentOffset.y
+            var y = table.contentOffset.y
 
             if parent.isAI {
-                let aim = CGFloat(parent.progress) * tv.contentSize.height
-                          - tv.bounds.height * 0.30
-                let target = min(max(0, aim), maxY)
+                let aim = CGFloat(parent.progress) * totalHeight
+                          - table.bounds.height * 0.30
+                          - top
+                let target = min(max(-top, aim), maxY)
                 let diff = target - y
-                // 限速：一秒最多走 1.2 屏。识别偶尔跳一个错位置时，不至于整屏文字瞬间跑空
-                let maxStep = max(40, tv.bounds.height * 1.2 * CGFloat(dt))
+                let maxStep = max(40, table.bounds.height * 1.2 * CGFloat(dt))
                 if abs(diff) > 0.8 {
                     let step = min(abs(diff), maxStep)
-                    y = min(maxY, max(0, y + (diff > 0 ? step : -step)))
-                    tv.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+                    y += diff > 0 ? step : -step
+                    table.contentOffset = CGPoint(x: 0, y: y)
                 }
                 return
             }
@@ -194,13 +346,9 @@ struct PrompterScroll: UIViewRepresentable {
             guard parent.playing else { return }
             y += CGFloat(parent.speed) * CGFloat(dt)
             if y >= maxY {
-                if parent.loop {
-                    y = 0
-                } else {
-                    y = maxY
-                }
+                y = parent.loop ? -top : maxY
             }
-            tv.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+            table.contentOffset = CGPoint(x: 0, y: y)
         }
     }
 }

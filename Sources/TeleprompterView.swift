@@ -18,6 +18,8 @@ struct TeleprompterView: View {
     @State private var showPanel = false
     @State private var resetToken: Int = 0
     @State private var attributed = NSAttributedString()
+    /// 切好段的正文：表格只渲染可见的几屏，长稿才不会卡
+    @State private var paragraphs: [NSAttributedString] = []
     /// 只用来把跟读进度同步给画中画（滚动本身在 UITextView 里跑）
     @State private var progressTimer = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
@@ -108,7 +110,7 @@ struct TeleprompterView: View {
     }
 
     private func contentBox(width: CGFloat, height: CGFloat) -> some View {
-        PrompterScroll(attributed: attributed,
+        PrompterScroll(paragraphs: paragraphs,
                        signature: signature,
                        speed: Double(settings.speed),
                        playing: playing,
@@ -119,7 +121,8 @@ struct TeleprompterView: View {
                        inset: CGFloat(settings.margin),
                        resetToken: resetToken,
                        onSingleTap: { togglePlay() },
-                       onDoubleTap: { resetToken += 1 })
+                       onDoubleTap: { resetToken += 1 },
+                       onUserSeek: { p in follower.seek(to: p) })
             .frame(width: width, height: height)
             .clipped()
     }
@@ -182,7 +185,8 @@ struct TeleprompterView: View {
         attributed = PrompterText.attributed(script: script,
                                              settings: settings,
                                              fontSize: CGFloat(settings.fontSize))
-        RunLog.log("rebuild 富文本 \(attributed.length) 字，耗时 \(Int((CACurrentMediaTime() - t0) * 1000))ms")
+        paragraphs = PrompterScroll.splitParagraphs(attributed)
+        RunLog.log("rebuild 富文本 \(attributed.length) 字 / \(paragraphs.count) 段，耗时 \(Int((CACurrentMediaTime() - t0) * 1000))ms")
     }
 
     private func startFollow() {
