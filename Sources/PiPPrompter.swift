@@ -287,6 +287,8 @@ final class PiPPrompter: NSObject, ObservableObject {
         let c = AVPictureInPictureController(contentSource: source)
         c.delegate = self
         c.canStartPictureInPictureAutomaticallyFromInline = true
+        // 照开拍那种悬浮窗来：不要播放/暂停、快退快进那一排控件，只留一个纯净的提词卡片
+        c.requiresLinearPlayback = true
         controller = c
     }
 
@@ -408,14 +410,15 @@ final class PiPPrompter: NSObject, ObservableObject {
                                                       fontSize: pipFontSize())
 
         let fitted = label.sizeThatFits(CGSize(width: textW, height: .greatestFiniteMagnitude))
-        label.frame = CGRect(x: inset, y: 0, width: textW, height: max(fitted.height, layoutH))
+        // 开拍那样：第一行落在卡片偏上的位置，下面留白，滚起来才有提词的感觉
+        label.frame = CGRect(x: inset, y: pipTopPad, width: textW, height: max(fitted.height, layoutH))
 
         box.addSubview(label)
         box.layoutIfNeeded()
 
         container = box
         textView = label
-        contentHeight = max(fitted.height, layoutH)
+        contentHeight = max(fitted.height + pipTopPad + layoutH * 0.5, layoutH)
         // 排版视图必须真的挂进窗口层级，否则 layer 里没有内容，截帧还是黑的
         if let host = hostView {
             box.removeFromSuperview()
@@ -427,6 +430,11 @@ final class PiPPrompter: NSObject, ObservableObject {
     /// 悬浮窗比全屏小，字号按同一滑块缩一档
     private func pipFontSize() -> CGFloat {
         max(10, CGFloat(settings.fontSize) * 0.62)
+    }
+
+    /// 卡片里第一行文字的上边距（跟全屏提词一个比例）
+    private var pipTopPad: CGFloat {
+        layoutHeight * 0.34
     }
 
     private var layoutHeight: CGFloat {
@@ -488,7 +496,7 @@ final class PiPPrompter: NSObject, ObservableObject {
 
     private func drawFrame() {
         guard let box = container, let tv = textView else { return }
-        tv.frame.origin.y = -offset
+        tv.frame.origin.y = pipTopPad - offset
 
         guard let buffer = makePixelBuffer() else { return }
         fill(buffer, with: box)
@@ -668,11 +676,13 @@ extension PiPPrompter: AVPictureInPictureSampleBufferPlaybackDelegate {
     }
 
     func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
-        CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
+        // 用一段很长的有限时长，而不是「无限」：无限会被系统当成直播，
+        // 悬浮窗左下角挂一个「直播」角标，还带时间轴，开拍那边是没有这些的
+        CMTimeRange(start: .zero, duration: CMTime(seconds: 12 * 3600, preferredTimescale: 600))
     }
 
     func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool {
-        !playing
+        false
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
