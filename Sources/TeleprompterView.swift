@@ -71,19 +71,6 @@ struct TeleprompterView: View {
             .overlay(alignment: .topTrailing) { settingsButton }
             .overlay(alignment: .center) { pauseBadge }
             .overlay(alignment: .bottom) { footer }
-            .overlay(alignment: .bottomTrailing) {
-                PiPHostView(layer: pip.displayLayer)
-                    .frame(width: 132, height: 74)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(Color.white.opacity(0.18), lineWidth: 1)
-                    )
-                    .opacity(pip.active || pip.starting ? 1 : 0.001)
-                    .padding(.trailing, 16)
-                    .padding(.bottom, 56)
-                    .allowsHitTesting(false)
-            }
             .overlay(alignment: .top) {
                 if !pip.message.isEmpty {
                     Text(pip.message)

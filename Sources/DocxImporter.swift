@@ -45,7 +45,7 @@ enum RichImporter {
 
     static func importDocx(data: Data) -> Result<ImportedScript, RichImportError> {
         guard let zip = try? MiniZip(data) else { return .failure(.notDocx) }
-        guard let entry = zip.entry(named: "word/document.xml"),
+        guard let entry = zip.entry(named: "word/document.xml") ?? zip.entry(suffix: "document.xml"),
               let xml = zip.data(for: entry) else {
             return .failure(.noDocument)
         }
@@ -81,6 +81,10 @@ struct MiniZip {
 
     func entry(named name: String) -> Entry? {
         entries.first { $0.name == name }
+    }
+
+    func entry(suffix: String) -> Entry? {
+        entries.first { $0.name.hasSuffix(suffix) }
     }
 
     private mutating func parseDirectory() throws {
@@ -154,16 +158,29 @@ struct MiniZip {
 
 enum Inflate {
 
+    /// ZIP 里 method 8 存的是裸 deflate，没有 zlib 头；
+    /// 苹果的 COMPRESSION_ZLIB 是按 zlib 格式解的，所以要么原样能过，要么把 zlib 头补回去。
     static func raw(_ src: [UInt8], expected: Int) -> Data? {
         if src.isEmpty { return Data() }
-        if let d = inflate(src, cap: max(expected, 4096)) { return d }
-        if src.count > 2, let d = inflate(Array(src[2...]), cap: max(expected, 4096)) { return d }
+        let cap = max(expected, 8192)
+
+        if let d = inflate(src, cap: cap) { return d }
+
+        let headers: [[UInt8]] = [[0x78, 0x9C], [0x78, 0x01], [0x78, 0xDA], [0x78, 0x5E]]
+        for header in headers {
+            if let d = inflate(header + src, cap: cap) { return d }
+        }
+
+        // 少数写入器本身带头
+        if src.count > 2 {
+            if let d = inflate(Array(src[0...]), cap: cap) { return d }
+        }
         return nil
     }
 
     private static func inflate(_ src: [UInt8], cap initialCap: Int) -> Data? {
         var cap = max(initialCap, src.count * 6)
-        for _ in 0..<7 {
+        for _ in 0..<8 {
             var dst = [UInt8](repeating: 0, count: cap)
             let written: Int = dst.withUnsafeMutableBufferPointer { d -> Int in
                 guard let dBase = d.baseAddress else { return 0 }

@@ -135,9 +135,12 @@ struct ScriptListView: View {
     }
 
     private var importTypes: [UTType] {
-        var types: [UTType] = [.plainText, .text]
-        if let docx = UTType(filenameExtension: "docx") { types.append(docx) }
-        if let doc = UTType(filenameExtension: "doc") { types.append(doc) }
+        // .data 兜底：不这么放宽的话，部分机型上 docx 在文件 App 里是灰的、点不中
+        var types: [UTType] = [.data, .text, .plainText]
+        types.append(UTType(importedAs: "org.openxmlformats.wordprocessingml.document"))
+        types.append(UTType(importedAs: "com.microsoft.word.doc"))
+        if let t = UTType(filenameExtension: "docx") { types.append(t) }
+        if let t = UTType(filenameExtension: "doc") { types.append(t) }
         return types
     }
 
@@ -146,36 +149,41 @@ struct ScriptListView: View {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
         let ext = url.pathExtension.lowercased()
+        let data = try? Data(contentsOf: url)
+        let looksZip = data.map { $0.count > 4 && $0[0] == 0x50 && $0[1] == 0x4B && $0[2] == 0x03 && $0[3] == 0x04 } ?? false
+        let title = url.deletingPathExtension().lastPathComponent
 
-        // Word 文档：连格式一起导入
-        if ext == "docx" || ext == "doc" {
-            switch RichImporter.importFrom(url: url) {
+        // Word 文档：扩展名是 docx/doc，或文件头其实就是个 zip
+        if ext == "docx" || ext == "doc" || looksZip {
+            guard let data = data else {
+                alertText = "读不了这个文件"
+                return
+            }
+            if ext == "doc" && !looksZip {
+                alertText = "这是老版 .doc 格式，在 Word 里「另存为」.docx 再导入"
+                return
+            }
+            switch RichImporter.importDocx(data: data) {
             case .success(let imported):
-                let title = url.deletingPathExtension().lastPathComponent
                 var script = Script(title: title, text: imported.plain)
                 script.runs = imported.runs
                 store.upsert(script)
-                if imported.runs != nil {
-                    alertText = "已导入「\(title)」，\(imported.plain.count) 字。字体颜色、加粗、底色都按原文档保留了。"
-                } else {
-                    alertText = "已导入「\(title)」，\(imported.plain.count) 字。"
-                }
+                alertText = "已导入「\(title)」，\(imported.plain.count) 字。字体颜色、加粗、底色都按原文档保留了。"
             case .failure(let error):
                 alertText = "导入失败：\(error.localizedDescription)"
             }
             return
         }
 
-        guard let data = try? Data(contentsOf: url) else {
+        guard let data = data else {
             alertText = "读不了这个文件"
             return
         }
         let text = decode(data)
         guard let content = text, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            alertText = "这个文件里没读到文字（可能不是 txt）"
+            alertText = "这个文件里没读到文字（可能不是 txt / Word）"
             return
         }
-        let title = url.deletingPathExtension().lastPathComponent
         let script = Script(title: title, text: content)
         store.upsert(script)
         alertText = "已导入「\(title)」，可以直接开念了"

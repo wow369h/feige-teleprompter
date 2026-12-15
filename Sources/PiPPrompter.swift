@@ -62,6 +62,8 @@ final class PiPPrompter: NSObject, ObservableObject {
 
     private var container: UIView?
     private var textView: UITextView?
+    private var hostView: UIView?
+    private var firstFramePushed = false
     private var timer: Timer?
     private var offset: CGFloat = 0
     private var contentHeight: CGFloat = 0
@@ -74,6 +76,18 @@ final class PiPPrompter: NSObject, ObservableObject {
     override init() {
         super.init()
         displayLayer.videoGravity = .resize
+        // 开拍那种用法是"开完跳到微信/相机"，所以切后台时也要主动把浮窗推起来
+        NotificationCenter.default.addObserver(self,
+                                               selector: #selector(appDidBackground),
+                                               name: UIApplication.didEnterBackgroundNotification,
+                                               object: nil)
+    }
+
+    @objc private func appDidBackground() {
+        guard let c = controller, !c.isPictureInPictureActive else { return }
+        if c.isPictureInPicturePossible {
+            c.startPictureInPicture()
+        }
     }
 
     var isSupported: Bool {
@@ -105,8 +119,10 @@ final class PiPPrompter: NSObject, ObservableObject {
         self.speed = speed
         playing = true
         message = ""
+        firstFramePushed = false
         applyBackdrop()
         setupTimebase()
+        attachHost()
 
         buildController()
         // 先推几帧，让显示层有有效图像，否则画中画就绪不了
@@ -115,6 +131,28 @@ final class PiPPrompter: NSObject, ObservableObject {
 
         startTimer()
         beginStartFlow()
+    }
+
+    /// 画中画的显示层必须挂在真实窗口上，不能挂 SwiftUI 视图里（面板一收就被重建摘掉）。
+    /// 这里挂到 keyWindow 底部，640×360、alpha 0.02，肉眼基本看不见。
+    private func attachHost() {
+        if let v = hostView, v.window != nil { return }
+
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        guard let win = scene?.windows.first(where: { $0.isKeyWindow }) ?? scene?.windows.first else { return }
+
+        let size = renderSize
+        let originY = max(0, win.bounds.height - size.height)
+        let v = UIView(frame: CGRect(x: 0, y: originY, width: size.width, height: size.height))
+        v.backgroundColor = .clear
+        v.isUserInteractionEnabled = false
+        v.clipsToBounds = true
+        v.alpha = 0.02
+        displayLayer.frame = CGRect(origin: .zero, size: size)
+        v.layer.addSublayer(displayLayer)
+        win.addSubview(v)
+        hostView = v
     }
 
     func stop() {
@@ -181,7 +219,7 @@ final class PiPPrompter: NSObject, ObservableObject {
             playbackDelegate: self)
         let c = AVPictureInPictureController(contentSource: source)
         c.delegate = self
-        c.canStartPictureInPictureAutomaticallyFromInline = false
+        c.canStartPictureInPictureAutomaticallyFromInline = true
         controller = c
     }
 
@@ -252,6 +290,8 @@ final class PiPPrompter: NSObject, ObservableObject {
         let fitted = tv.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         tv.frame = CGRect(x: horizontalPadding, y: 0, width: width, height: max(fitted.height, renderSize.height))
         box.addSubview(tv)
+        box.layoutIfNeeded()
+        tv.layoutIfNeeded()
 
         container = box
         textView = tv
@@ -318,9 +358,11 @@ final class PiPPrompter: NSObject, ObservableObject {
 
         guard let sampleBuffer = makeSampleBuffer(buffer) else { return }
 
-        if displayLayer.isReadyForMoreMediaData {
-            displayLayer.enqueue(sampleBuffer)
-        }
+        // 第一帧必须硬推：isReadyForMoreMediaData 在刚建立时是 false，
+        // 用它当闸门会导致一帧都进不去，画中画永远不就绪。
+        if firstFramePushed && !displayLayer.isReadyForMoreMediaData { return }
+        displayLayer.enqueue(sampleBuffer)
+        firstFramePushed = true
     }
 
     private func fill(_ buffer: CVPixelBuffer, with box: UIView) {
