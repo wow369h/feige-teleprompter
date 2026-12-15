@@ -27,7 +27,7 @@ jobs:
 
       - name: 编译（不签名）
         run: |
-          set -o pipefail
+          mkdir -p build
           xcodebuild \
             -project Teleprompter.xcodeproj \
             -scheme Teleprompter \
@@ -39,7 +39,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_ENTITLEMENTS="" \
-            archive | tee build/archive.log
+            archive
 
       - name: 打包成 ipa
         run: |
