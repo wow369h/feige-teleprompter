@@ -130,11 +130,11 @@ struct PrompterScroll: UIViewRepresentable {
             }
         }
 
-        @objc private func handleSingle(_ g: UITapGestureRecognizer) {
+        @objc func handleSingle(_ g: UITapGestureRecognizer) {
             parent.onSingleTap()
         }
 
-        @objc private func handleDouble(_ g: UITapGestureRecognizer) {
+        @objc func handleDouble(_ g: UITapGestureRecognizer) {
             parent.onDoubleTap()
         }
 
