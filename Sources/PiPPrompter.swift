@@ -36,14 +36,15 @@ enum PipBackdrop: Int, CaseIterable, Identifiable {
     }
 }
 
-/// 悬浮提词窗：用系统「画中画」实现，可以浮在微信、相机、抖音上面。
+/// 悬浮提词窗：系统「画中画」，可以浮在微信、相机、抖音上面。
 /// 内容用离屏视图渲染成视频帧推给画中画层，Word 的颜色、加粗、底色在悬浮窗里一样保留。
-/// 滚动方式和主界面一致：匀速平滑滚动；开语音跟读时念到哪滚到哪。
+/// 滚动方式和主界面一致：匀速平滑滚动；开「AI语速」时念到哪滚到哪。
 final class PiPPrompter: NSObject, ObservableObject {
 
     static let shared = PiPPrompter()
 
-    @Published var active = false
+    @Published var active = false        // 画中画窗口已经真的浮起来了
+    @Published var starting = false      // 正在等画中画就绪
     @Published var playing = true
     @Published var message = ""
     @Published var voiceMode = false
@@ -51,10 +52,14 @@ final class PiPPrompter: NSObject, ObservableObject {
         didSet { applyBackdrop() }
     }
 
-    /// 画中画显示层：界面里要放一个宿主视图把这一层挂上去
+    /// 画中画显示层：界面里必须有一个真实尺寸的宿主视图把它挂上去，否则画中画就绪不了
     let displayLayer = AVSampleBufferDisplayLayer()
 
     private var controller: AVPictureInPictureController?
+    private var possibleObs: NSKeyValueObservation?
+    private var startDeadline: DispatchWorkItem?
+    private var timebase: CMTimebase?
+
     private var container: UIView?
     private var textView: UITextView?
     private var timer: Timer?
@@ -85,7 +90,7 @@ final class PiPPrompter: NSObject, ObservableObject {
 
         let session = AVAudioSession.sharedInstance()
         if voiceMode {
-            // 和语音跟读抢同一个音频通道：边录边放，不然开悬浮窗就把识别顶掉
+            // 和 AI 语速抢同一个音频通道：边录边放，不然开悬浮窗就把识别顶掉
             try? session.setCategory(.playAndRecord,
                                      mode: .measurement,
                                      options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
@@ -99,32 +104,28 @@ final class PiPPrompter: NSObject, ObservableObject {
         voiceTarget = 0
         self.speed = speed
         playing = true
-        applyBackdrop()
-
-        if controller == nil {
-            let source = AVPictureInPictureController.ContentSource(
-                sampleBufferDisplayLayer: displayLayer,
-                playbackDelegate: self)
-            let c = AVPictureInPictureController(contentSource: source)
-            c.delegate = self
-            c.canStartPictureInPictureAutomaticallyFromInline = false
-            controller = c
-        }
-
-        drawFrame()
-        startTimer()
-
-        if let c = controller, !c.isPictureInPictureActive {
-            c.startPictureInPicture()
-        }
-        active = true
         message = ""
+        applyBackdrop()
+        setupTimebase()
+
+        buildController()
+        // 先推几帧，让显示层有有效图像，否则画中画就绪不了
+        drawFrame()
+        drawFrame()
+
+        startTimer()
+        beginStartFlow()
     }
 
     func stop() {
+        possibleObs?.invalidate()
+        possibleObs = nil
+        startDeadline?.cancel()
+        startDeadline = nil
         controller?.stopPictureInPicture()
         stopTimer()
         active = false
+        starting = false
         playing = false
         voiceMode = false
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
@@ -145,9 +146,82 @@ final class PiPPrompter: NSObject, ObservableObject {
         drawFrame()
     }
 
-    /// 语音跟读的进度（0…1），由主界面每帧喂进来
+    /// AI语速的进度（0…1），由主界面每帧喂进来
     func setProgress(_ progress: CGFloat) {
         voiceTarget = min(max(progress, 0), 1)
+    }
+
+    // MARK: - 画中画就位
+
+    private func setupTimebase() {
+        guard displayLayer.controlTimebase == nil else { return }
+        var tb: CMTimebase?
+        CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault,
+                                        sourceClock: CMClockGetHostTimeClock(),
+                                        timebaseOut: &tb)
+        if let tb = tb {
+            CMTimebaseSetTime(tb, time: .zero)
+            CMTimebaseSetRate(tb, rate: 1)
+            displayLayer.controlTimebase = tb
+            timebase = tb
+        }
+    }
+
+    private func buildController() {
+        possibleObs?.invalidate()
+        possibleObs = nil
+
+        if controller != nil {
+            controller?.delegate = nil
+            controller = nil
+        }
+
+        let source = AVPictureInPictureController.ContentSource(
+            sampleBufferDisplayLayer: displayLayer,
+            playbackDelegate: self)
+        let c = AVPictureInPictureController(contentSource: source)
+        c.delegate = self
+        c.canStartPictureInPictureAutomaticallyFromInline = false
+        controller = c
+    }
+
+    private func beginStartFlow() {
+        starting = true
+        startDeadline?.cancel()
+
+        guard let c = controller else {
+            starting = false
+            message = "画中画控制器创建失败"
+            return
+        }
+
+        if c.isPictureInPicturePossible {
+            c.startPictureInPicture()
+            return
+        }
+
+        // 等它变成可启动再开，通常一两帧之后就好
+        possibleObs = c.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] ctrl, _ in
+            guard let self = self else { return }
+            guard ctrl.isPictureInPicturePossible else { return }
+            self.possibleObs?.invalidate()
+            self.possibleObs = nil
+            self.startDeadline?.cancel()
+            self.startDeadline = nil
+            ctrl.startPictureInPicture()
+        }
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            guard !self.active else { return }
+            self.starting = false
+            let possible = self.controller?.isPictureInPicturePossible ?? false
+            self.message = possible
+                ? "画中画被系统拦住了，去 设置 → 通用 → 画中画 确认已开启"
+                : "画中画没就绪：确认 App 在前台、系统画中画已开启"
+        }
+        startDeadline = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
     }
 
     // MARK: - 底色
@@ -235,7 +309,21 @@ final class PiPPrompter: NSObject, ObservableObject {
         tv.frame.origin.y = -offset
 
         guard let buffer = makePixelBuffer() else { return }
+        fill(buffer, with: box)
 
+        if displayLayer.status == .failed {
+            displayLayer.flush()
+        }
+        guard displayLayer.status != .failed else { return }
+
+        guard let sampleBuffer = makeSampleBuffer(buffer) else { return }
+
+        if displayLayer.isReadyForMoreMediaData {
+            displayLayer.enqueue(sampleBuffer)
+        }
+    }
+
+    private func fill(_ buffer: CVPixelBuffer, with box: UIView) {
         CVPixelBufferLockBaseAddress(buffer, [])
         if let base = CVPixelBufferGetBaseAddress(buffer),
            let ctx = CGContext(data: base,
@@ -262,8 +350,6 @@ final class PiPPrompter: NSObject, ObservableObject {
             UIGraphicsPopContext()
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
-
-        enqueue(buffer)
     }
 
     private func makePixelBuffer() -> CVPixelBuffer? {
@@ -281,17 +367,12 @@ final class PiPPrompter: NSObject, ObservableObject {
         return status == kCVReturnSuccess ? buffer : nil
     }
 
-    private func enqueue(_ pixelBuffer: CVPixelBuffer) {
-        if displayLayer.status == .failed {
-            displayLayer.flush()
-        }
-        guard displayLayer.status != .failed else { return }
-
+    private func makeSampleBuffer(_ pixelBuffer: CVPixelBuffer) -> CMSampleBuffer? {
         var format: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
                                                      imageBuffer: pixelBuffer,
                                                      formatDescriptionOut: &format)
-        guard let formatDescription = format else { return }
+        guard let formatDescription = format else { return nil }
 
         var timing = CMSampleTimingInfo(
             duration: CMTime(value: 1, timescale: 24),
@@ -304,7 +385,7 @@ final class PiPPrompter: NSObject, ObservableObject {
                                                  formatDescription: formatDescription,
                                                  sampleTiming: &timing,
                                                  sampleBufferOut: &sample)
-        guard let sampleBuffer = sample else { return }
+        guard let sampleBuffer = sample else { return nil }
 
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) {
             let list = attachments as NSArray
@@ -312,8 +393,7 @@ final class PiPPrompter: NSObject, ObservableObject {
                 first[kCMSampleAttachmentKey_DisplayImmediately as String] = true
             }
         }
-
-        displayLayer.enqueue(sampleBuffer)
+        return sampleBuffer
     }
 }
 
@@ -321,8 +401,19 @@ final class PiPPrompter: NSObject, ObservableObject {
 
 extension PiPPrompter: AVPictureInPictureControllerDelegate {
 
+    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        active = true
+        starting = false
+        startDeadline?.cancel()
+        startDeadline = nil
+        possibleObs?.invalidate()
+        possibleObs = nil
+        message = ""
+    }
+
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
         active = false
+        starting = false
         stopTimer()
     }
 
@@ -330,6 +421,7 @@ extension PiPPrompter: AVPictureInPictureControllerDelegate {
                                     failedToStartPictureInPictureWithError error: Error) {
         message = "悬浮窗没起来：\(error.localizedDescription)"
         active = false
+        starting = false
         stopTimer()
     }
 }

@@ -71,11 +71,30 @@ struct TeleprompterView: View {
             .overlay(alignment: .topTrailing) { settingsButton }
             .overlay(alignment: .center) { pauseBadge }
             .overlay(alignment: .bottom) { footer }
-            .overlay(alignment: .topLeading) {
+            .overlay(alignment: .bottomTrailing) {
                 PiPHostView(layer: pip.displayLayer)
-                    .frame(width: 2, height: 2)
-                    .opacity(0.02)
+                    .frame(width: 132, height: 74)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                    )
+                    .opacity(pip.active || pip.starting ? 1 : 0.001)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 56)
                     .allowsHitTesting(false)
+            }
+            .overlay(alignment: .top) {
+                if !pip.message.isEmpty {
+                    Text(pip.message)
+                        .font(.system(size: 13))
+                        .foregroundColor(.orange)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.black.opacity(0.65)))
+                        .padding(.top, 10)
+                        .allowsHitTesting(false)
+                }
             }
             .onAppear { viewHeight = geo.size.height }
             .onChange(of: geo.size) { newSize in viewHeight = newSize.height }
@@ -278,19 +297,25 @@ struct TeleprompterView: View {
             }
 
             Button {
-                if pip.active {
+                if pip.active || pip.starting {
                     pip.stop()
                     follower.sharesAudioSession = false
                 } else {
                     pip.backdrop = currentBackdrop
                     pip.voiceMode = follow && follower.running
                     follower.sharesAudioSession = pip.voiceMode
-                    pip.start(attributed: prompterAttributed(), speed: CGFloat(speed))
+                    let attr = prompterAttributed()
+                    let sp = CGFloat(speed)
+                    // 面板必须先收起来，画中画要在正常前台界面里才起得来
+                    showPanel = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        pip.start(attributed: attr, speed: sp)
+                    }
                 }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: pip.active ? "pip.exit" : "pip.enter")
-                    Text(pip.active ? "关闭悬浮窗" : "开悬浮窗（边用微信边看）")
+                    Text(pip.starting ? "正在打开悬浮窗…" : (pip.active ? "关闭悬浮窗" : "开悬浮窗（边用微信边看）"))
                     Spacer()
                 }
                 .padding(.vertical, 10)
